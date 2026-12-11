@@ -160,6 +160,7 @@ class LiteratureFetcher:
         configured_bases = self.config.get("proxy_bases") or {}
         self.proxy_bases = {**PROXY_BASES, **(configured_bases if isinstance(configured_bases, dict) else {})}
         self.last_xml_path: str | None = None
+        self._last_webvpn_si_urls: list[str] = []
 
     def _get(self, session: Any, url: str, *, params: Mapping[str, Any] | None = None) -> Any:
         return session.get(url, params=params, timeout=self.timeout, allow_redirects=True)
@@ -283,7 +284,7 @@ class LiteratureFetcher:
         if publisher in ("acs", "science", "pnas"):
             return [f"{base}doi/pdf/{doi}"]
         if publisher == "elsevier":
-            return [f"{base}science/article/pii/{doi.split('/', 1)[1]}/pdfft?isDTMRedir=true&download=true"]
+            return [f"{base}doi/pdf/{doi}", f"{base}doi/{doi}"]
         return []
 
     @staticmethod
@@ -339,6 +340,7 @@ class LiteratureFetcher:
         if session is None:
             return None, "ACCESS_FAILED", []
         publisher = identify_publisher(doi)
+        self._last_webvpn_si_urls = []
         bases = self.proxy_bases
         base = str(bases.get(publisher) or "").rstrip("/") + "/"
         candidates: list[str] = []
@@ -350,6 +352,7 @@ class LiteratureFetcher:
                 if is_webvpn_login_response(response):
                     return None, "AUTH_EXPIRED", []
                 response_url, response_html = str(getattr(response, "url", "") or ""), _response_html(response)
+                self._last_webvpn_si_urls.extend(_extract_si_links(response_html, response_url or landing))
             except Exception:
                 pass
             candidates.extend(self._build_rsc_webvpn_candidate_urls(
@@ -391,6 +394,7 @@ class LiteratureFetcher:
         target_dir = Path(output_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
         self.last_xml_path = None
+        self._last_webvpn_si_urls = []
         self._pending_pmc_xml = None
         oa_candidates = self._oa_urls(clean_doi, paper)
         self._write_pending_xml(target_dir, clean_doi)
@@ -434,36 +438,46 @@ class LiteratureFetcher:
         main_path = target_dir / f"{_slug(clean_doi)}.pdf"
         main_path.write_bytes(main_bytes)
         si_candidates = _as_urls(paper.si_urls) if paper is not None else []
+        si_candidates.extend(self._last_webvpn_si_urls)
         si_candidates.extend(url for url in tried_urls if any(
             marker in url.lower() for marker in ("suppinfo", "supporting", "supplement")
         ))
-        landing_html = ""
-        if paper is not None:
-            for url in _as_urls(paper.urls):
-                if "pdf" not in url.lower():
-                    try:
-                        response = self._get(self.session, url)
-                        if int(response.status_code) == 200 and not is_webvpn_login_response(response):
-                            landing_html = _response_html(response)
-                            si_candidates.extend(_extract_si_links(landing_html, str(getattr(response, "url", url))))
-                            break
-                    except Exception:
-                        continue
+        landing_pages = _as_urls(paper.urls) if paper is not None else []
+        landing_pages.append(f"https://doi.org/{clean_doi}")
+        for url in list(dict.fromkeys(landing_pages)):
+            if "pdf" in url.lower():
+                continue
+            try:
+                response = self._get(self.session, url)
+                if int(response.status_code) == 200 and not is_webvpn_login_response(response):
+                    si_candidates.extend(_extract_si_links(
+                        _response_html(response), str(getattr(response, "url", url))
+                    ))
+                    if si_candidates:
+                        break
+            except Exception:
+                continue
         si_candidates = list(dict.fromkeys(si_candidates))
         si_paths: list[str] = []
         si_attempted = False
         if include_si:
+            download_sessions = [self.session]
+            vpn_http = getattr(self.vpn, "session", None)
+            if vpn_http is not None and getattr(self.vpn, "auth_state", "") == "HEALTHY":
+                download_sessions.append(vpn_http)
             for index, url in enumerate(si_candidates, start=1):
                 si_attempted = True
-                try:
-                    response = self._get(self.session, url)
-                    body = _response_content(response)
-                    if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
-                        si_path = target_dir / f"{_slug(clean_doi)}_SI_{index}.pdf"
-                        si_path.write_bytes(body)
-                        si_paths.append(str(si_path))
-                except Exception:
-                    continue
+                for download_session in download_sessions:
+                    try:
+                        response = self._get(download_session, url)
+                        body = _response_content(response)
+                        if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
+                            si_path = target_dir / f"{_slug(clean_doi)}_SI_{index}.pdf"
+                            si_path.write_bytes(body)
+                            si_paths.append(str(si_path))
+                            break
+                    except Exception:
+                        continue
         si_status = (
             SIFetchStatus.OK if si_paths else
             SIFetchStatus.ACCESS_FAILED if si_attempted else SIFetchStatus.NOT_FOUND
