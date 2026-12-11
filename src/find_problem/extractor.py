@@ -1,0 +1,303 @@
+"""Structured PDF / PMC XML extraction with explicit main-text and SI page tags."""
+from __future__ import annotations
+
+import json
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Iterable
+
+from .schemas import (
+    ExtractedPaper, FigureTableRecord, PaperSection, Provenance, StatedLimitation,
+)
+
+
+HEADING_ALIASES = {
+    "abstract": "Abstract",
+    "results": "Results",
+    "result": "Results",
+    "discussion": "Discussion",
+    "methods": "Methods",
+    "materials and methods": "Methods",
+    "materials & methods": "Methods",
+    "experimental section": "Methods",
+    "experimental": "Methods",
+    "limitations": "Limitations/Outlook",
+    "limitations and outlook": "Limitations/Outlook",
+    "outlook": "Limitations/Outlook",
+    "future directions": "Limitations/Outlook",
+    "future perspectives": "Limitations/Outlook",
+    "conclusions": "Conclusions",
+    "conclusion": "Conclusions",
+}
+HEADING_RE = re.compile(
+    r"^\s*(?:(?:\d+(?:\.\d+)*\.?\s+)?)"
+    r"(Abstract|Results?|Discussion|Materials\s+(?:and|&)\s+Methods|Methods|"
+    r"Experimental(?:\s+Section)?|Limitations(?:\s+and\s+Outlook)?|Outlook|"
+    r"Future\s+(?:Directions|Perspectives)|Conclusions?)\s*$",
+    re.I,
+)
+CAPTION_RE = re.compile(
+    r"^\s*((?:Figure|Fig\.?|Table|Scheme)\s*\d+[A-Za-z]?)\s*[:.\-|–]?\s*(.*)$",
+    re.I,
+)
+DOI_RE = re.compile(r"10\.\d{4,9}/[^\s<>\]]+", re.I)
+
+
+def _norm_space(text: str) -> str:
+    return " ".join((text or "").replace("\u00a0", " ").split())
+
+
+def _tag(source: str, page: int | str) -> str:
+    return f"[{source}, p.{page}]"
+
+
+def _pdf_pages(path: Path) -> list[str]:
+    """Prefer PyMuPDF; fall back to pypdf. Both are optional runtime integrations."""
+    try:
+        import pymupdf  # type: ignore
+        with pymupdf.open(str(path)) as document:
+            return [page.get_text("text") or "" for page in document]
+    except ImportError:
+        pass
+    try:
+        from pypdf import PdfReader  # type: ignore
+        return [(page.extract_text() or "") for page in PdfReader(str(path)).pages]
+    except ImportError as exc:
+        raise RuntimeError("PDF extraction requires PyMuPDF or pypdf to be installed") from exc
+
+
+def _strip_xml_namespace(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _iter_xml(element: ET.Element, name: str) -> Iterable[ET.Element]:
+    target = name.lower()
+    for node in element.iter():
+        if _strip_xml_namespace(node.tag) == target:
+            yield node
+
+
+def _xml_text(element: ET.Element | None) -> str:
+    if element is None:
+        return ""
+    return _norm_space(" ".join(element.itertext()))
+
+
+class LiteratureExtractor:
+    """Create the canonical ExtractedPaper interchange object from PDF and/or PMC XML."""
+
+    def __init__(self, *, include_other_sections: bool = True) -> None:
+        self.include_other_sections = include_other_sections
+
+    @staticmethod
+    def _heading(line: str) -> str | None:
+        match = HEADING_RE.match(_norm_space(line).strip(" ."))
+        if not match:
+            return None
+        key = _norm_space(match.group(1)).lower()
+        return HEADING_ALIASES.get(key, "Methods" if key.startswith("experimental") else None)
+
+    @staticmethod
+    def _classify_heading(heading: str) -> str:
+        lowered = heading.casefold()
+        if "result" in lowered:
+            return "Results"
+        if "discussion" in lowered:
+            return "Discussion"
+        if "method" in lowered or "experimental" in lowered:
+            return "Methods"
+        if any(word in lowered for word in ("limitation", "outlook", "future")):
+            return "Limitations/Outlook"
+        return heading
+
+    def _extract_pdf(
+        self, path: Path, doi: str, source_label: str,
+        sections: list[PaperSection], figures: list[FigureTableRecord],
+        limitations: list[StatedLimitation],
+    ) -> str:
+        pages = _pdf_pages(path)
+        title = ""
+        current_heading = "Unclassified"
+        section_chunks: dict[str, list[str]] = {}
+        abstract_chunks: list[str] = []
+        caption_records: list[FigureTableRecord] = []
+        for page_num, page_text in enumerate(pages, start=1):
+            lines = [line.strip() for line in (page_text or "").splitlines() if line.strip()]
+            # The first plausible line is a conservative title fallback, not an inferred citation.
+            if not title and source_label == "Main Text" and page_num == 1:
+                for line in lines[:16]:
+                    clean = _norm_space(line)
+                    if len(clean) >= 12 and not clean.lower().startswith(("doi:", "https://doi.org", "www.")):
+                        title = clean
+                        break
+            caption_buffer: tuple[str, str, int] | None = None
+
+            def flush_caption() -> None:
+                nonlocal caption_buffer
+                if caption_buffer:
+                    label, caption, cap_page = caption_buffer
+                    kind = "table" if label.lower().startswith("table") else "figure"
+                    caption_records.append(FigureTableRecord(
+                        kind=kind, label=label,
+                        caption=f"{_tag(source_label, cap_page)} {caption}".strip(),
+                        provenance=Provenance(doi, "Figure/Table captions", label),
+                    ))
+                    caption_buffer = None
+
+            for line in lines:
+                clean = _norm_space(line)
+                cap = CAPTION_RE.match(clean)
+                if cap:
+                    flush_caption()
+                    caption_buffer = (cap.group(1), cap.group(2), page_num)
+                    continue
+                if caption_buffer:
+                    if len(clean) < 180 and not self._heading(clean):
+                        label, previous, cap_page = caption_buffer
+                        caption_buffer = (label, (previous + " " + clean).strip(), cap_page)
+                        continue
+                    flush_caption()
+                heading = self._heading(clean)
+                if heading:
+                    current_heading = heading
+                    continue
+                if clean.lower().startswith("doi:"):
+                    continue
+                chunk = f"{_tag(source_label, page_num)} {clean}"
+                if current_heading == "Abstract":
+                    abstract_chunks.append(chunk)
+                else:
+                    section_chunks.setdefault(self._classify_heading(current_heading), []).append(chunk)
+            flush_caption()
+
+        if title:
+            title_section = "Title" if source_label == "Main Text" else f"{source_label} Title"
+            sections.append(PaperSection(
+                title_section, f"{_tag(source_label, 1)} {title}",
+                Provenance(doi, title_section, "NOT_REPORTED"),
+            ))
+        if abstract_chunks:
+            sections.append(PaperSection(
+                "Abstract", "\n".join(abstract_chunks),
+                Provenance(doi, "Abstract", "NOT_REPORTED"),
+            ))
+        for heading, chunks in section_chunks.items():
+            text = "\n".join(chunks).strip()
+            if not text:
+                continue
+            sections.append(PaperSection(
+                heading, text, Provenance(doi, heading, "NOT_REPORTED"),
+            ))
+            if heading == "Limitations/Outlook":
+                limitations.append(StatedLimitation(
+                    text, Provenance(doi, heading, "NOT_REPORTED"),
+                ))
+        figures.extend(caption_records)
+        return title
+
+    def _extract_pmc_xml(
+        self, path: Path, doi: str, source_label: str,
+        sections: list[PaperSection], figures: list[FigureTableRecord],
+        limitations: list[StatedLimitation],
+    ) -> str:
+        root = ET.parse(path).getroot()
+        title = ""
+        article_title = next(_iter_xml(root, "article-title"), None)
+        if article_title is not None:
+            title = _xml_text(article_title)
+            sections.append(PaperSection(
+                "Title", f"[{source_label}, p.XML] {title}",
+                Provenance(doi, "Title", "NOT_REPORTED"),
+            ))
+        abstract_node = next(_iter_xml(root, "abstract"), None)
+        if abstract_node is not None:
+            abstract = _xml_text(abstract_node)
+            if abstract:
+                sections.append(PaperSection(
+                    "Abstract", f"[{source_label}, p.XML] {abstract}",
+                    Provenance(doi, "Abstract", "NOT_REPORTED"),
+                ))
+        body = next(_iter_xml(root, "body"), None)
+        if body is not None:
+            for sec in _iter_xml(body, "sec"):
+                heading_node = next(_iter_xml(sec, "title"), None)
+                heading = _xml_text(heading_node) or "Unclassified"
+                heading = self._classify_heading(heading)
+                paragraphs = [
+                    _xml_text(node) for node in _iter_xml(sec, "p")
+                    if _xml_text(node)
+                ]
+                if paragraphs:
+                    text = "\n".join(f"[{source_label}, p.XML] {para}" for para in paragraphs)
+                    sections.append(PaperSection(
+                        heading, text, Provenance(doi, heading, "NOT_REPORTED"),
+                    ))
+                    if heading == "Limitations/Outlook":
+                        limitations.append(StatedLimitation(
+                            text, Provenance(doi, heading, "NOT_REPORTED"),
+                        ))
+        for kind, element_name in (("figure", "fig"), ("table", "table-wrap")):
+            for node in _iter_xml(root, element_name):
+                label_node = next(_iter_xml(node, "label"), None)
+                caption_node = next(_iter_xml(node, "caption"), None)
+                label = _xml_text(label_node) or ("Figure" if kind == "figure" else "Table")
+                caption = _xml_text(caption_node)
+                if caption:
+                    figures.append(FigureTableRecord(
+                        kind=kind, label=label, caption=f"[{source_label}, p.XML] {caption}",
+                        provenance=Provenance(doi, "Figure/Table captions", label),
+                    ))
+        return title
+
+    def extract(
+        self,
+        doi: str,
+        *,
+        pdf_path: str | Path | None = None,
+        si_pdf_paths: list[str | Path] | None = None,
+        xml_path: str | Path | None = None,
+        output_json: str | Path | None = None,
+    ) -> ExtractedPaper:
+        """Extract main text, SI, abstract, named sections and figure/table captions.
+
+        PDF page numbers are one-based. PMC XML has no stable PDF pagination and is
+        explicitly tagged p.XML rather than inventing a page number.
+        """
+        clean_doi = str(doi or "").strip()
+        if not clean_doi:
+            raise ValueError("doi must be provided for provenance")
+        sections: list[PaperSection] = []
+        figures: list[FigureTableRecord] = []
+        limitations: list[StatedLimitation] = []
+        title = ""
+        if xml_path is not None:
+            title = self._extract_pmc_xml(Path(xml_path), clean_doi, "Main Text",
+                                          sections, figures, limitations) or title
+        if pdf_path is not None:
+            title = self._extract_pdf(Path(pdf_path), clean_doi, "Main Text",
+                                      sections, figures, limitations) or title
+        for si_path in si_pdf_paths or []:
+            self._extract_pdf(Path(si_path), clean_doi, "SI", sections, figures, limitations)
+        # Prefer the XML title if the PDF's first page starts with a journal masthead.
+        if title:
+            doi_match = DOI_RE.search(title)
+            if doi_match:
+                title = title[:doi_match.start()].strip()
+        paper = ExtractedPaper(
+            doi=clean_doi, sections=sections, figures_tables=figures,
+            stated_limitations=limitations,
+        )
+        if output_json is not None:
+            target = Path(output_json)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_suffix(target.suffix + ".tmp")
+            temporary.write_text(json.dumps(paper.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(target)
+        return paper
+
+
+def extract_paper(doi: str, **kwargs: Any) -> ExtractedPaper:
+    """Convenience wrapper around LiteratureExtractor.extract()."""
+    options = kwargs.pop("extractor_options", {})
+    return LiteratureExtractor(**options).extract(doi, **kwargs)
