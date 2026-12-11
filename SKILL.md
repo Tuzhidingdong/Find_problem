@@ -1,0 +1,149 @@
+# Find_problem — Scientific Problem Discovery & Adversarial Falsification Skill
+
+This Skill is a mandatory operating protocol, not optional guidance. Apply the six steps in order
+for every discovery run. A candidate cannot be promoted by skipping a step or treating missing
+evidence as supportive evidence.
+
+## Required run record
+
+Maintain a structured record for each candidate containing:
+
+- `hypothesis_id` and a concise hypothesis statement;
+- the original anomaly and its observed conditions;
+- order-of-magnitude and timescale calculations, assumptions, units, and source provenance;
+- the system-specific features claimed to be indispensable;
+- the four mandatory counter-evidence search tracks and their outcomes;
+- pass/fail/blocked results for each finalist gate;
+- a provenance record for every factual or quantitative claim.
+
+Use `NOT_REPORTED` when a source was inspected and does not provide a requested datum. Use
+`ACCESS_FAILED` when the source, document, figure, or supplementary file could not be accessed.
+Do not convert either status into a guessed value, a negative result, or evidence in favor of a
+hypothesis.
+
+## Step 1 — Anomaly-First (mandatory entry gate)
+
+1. Begin with a specific experimental contradiction, unexplained observation, reproducibility
+   failure, boundary-condition surprise, or order-of-magnitude theory/experiment mismatch.
+2. Record what was measured, under which conditions, what the prevailing model predicts, and the
+   direction and scale of the discrepancy.
+3. Identify the primary paper(s) and the exact section and figure/table that establish the
+   observation. Preserve the DOI.
+4. Reject generic topic prompts, fashionable keywords, broad unmet-needs claims, and mechanism
+   brainstorming that is not anchored to a documented anomaly.
+5. If no traceable anomaly can be stated, stop. Return `NO_QUALIFYING_ANOMALY`; do not invent one.
+
+## Step 2 — Order-of-Magnitude & Timescale Pre-Check (mandatory physics gate)
+
+Before proposing or ranking a mechanism, perform both checks below. Show equations, units,
+assumptions, parameter ranges, and provenance; an unquantified assertion is not a completed check.
+
+### 2A. Concentration / energy dominance
+
+- Determine whether the proposed active species/field is an **active scalar** (its concentration,
+  energy, flux, or coupling can materially control the process) or a **passive scalar** (it is
+  transported or observed but is not shown to control the process).
+- Compare the candidate driver with the dominant background species, energy reservoir, competing
+  pathway, and relevant thermal/mechanical/chemical scale.
+- Estimate dimensionless ratios or explicit order-of-magnitude comparisons (for example,
+  concentration ratio, chemical-potential/energy ratio, flux ratio, or coupling strength).
+- State the threshold at which the candidate could plausibly dominate and whether measured values
+  cross it. Do not label a species active solely because it is detectable or correlated.
+
+### 2B. Characteristic-timescale alignment
+
+- Estimate the characteristic time for the proposed mechanism and the observed process using
+  independently justified parameters (for example, diffusion, reaction, exchange, transport,
+  relaxation, nucleation, or residence time as applicable).
+- Compare the timescales on a common basis and state whether the proposed process is fast enough
+  and persists long enough to explain the anomaly.
+- Include uncertainty or a defensible range where inputs vary. Do not compare unlike quantities
+  without stating the conversion or physical meaning.
+
+If a required parameter cannot be established, mark it `NOT_REPORTED`; if the source needed to
+establish it cannot be accessed, mark it `ACCESS_FAILED`. A candidate with a missing decisive
+scale or timescale is `BLOCKED_PRECHECK`, not a finalist. Do not fill gaps with typical values
+unless clearly labeled as external estimates with their own provenance and sensitivity analysis.
+
+## Step 3 — System Irreplaceability Check
+
+1. List the physical, chemical, biological, geological, or instrumental features that are unique
+   to the target system and that the proposed explanation actually uses.
+2. Compare those features with the closest adjacent-field systems and existing mechanisms.
+3. Ask whether the hypothesis survives unchanged after replacing the target system with a familiar
+   template from an adjacent field.
+4. Reject a candidate when its novelty is only renamed terminology, parameter tuning, or a direct
+   template transfer that does not depend on an indispensable feature of the target system.
+5. Record the specific system feature that makes the problem irreducible to the adjacent-field
+   prototype. If no such feature can be demonstrated, mark `REJECTED_TEMPLATE_TRANSFER`.
+
+## Step 4 — Adversarial Falsification Search (mandatory; all tracks required)
+
+Search for evidence against the candidate, not merely for supporting citations. Every run must
+explicitly inspect and record all four tracks:
+
+1. **Blank and negative controls:** blank samples, null conditions, inactive controls, sham
+   treatments, contamination checks, baseline/background subtraction, and reported null results.
+2. **Extreme limits and boundary conditions:** zero/vanishing and high-concentration limits,
+   high/low temperature or pressure, limiting geometries, saturation, conservation constraints,
+   and parameter regimes where the mechanism should fail.
+3. **Prior scoops and near-prior art:** earlier papers, reviews, patents, preprints, theses, and
+   supplementary information that may already state the same mechanism, anomaly, or prediction.
+4. **Adjacent-field prototypes:** established explanations or demonstrations in neighboring
+   disciplines that could make the candidate a template transfer rather than a paradigm shift.
+
+For each track, record search terms, sources/databases, search date, inspected records, relevant
+counter-evidence, provenance, and outcome. A completed search with no counter-evidence is not
+proof of absence. If a source or SI file cannot be accessed, mark that item `ACCESS_FAILED` and
+leave the track unresolved. If the relevant datum is not supplied by an accessible source, mark it
+`NOT_REPORTED`. Do not treat missing access as a clean falsification search.
+
+If an earlier work already establishes the same essential mechanism or prediction, mark the
+candidate `SCOOPED` and cite the prior work. If direct evidence contradicts a required premise,
+mark `FALSIFIED`. Otherwise retain `OPEN` until the evidence supports a defensible verdict.
+
+## Step 5 — Three Finalist Gates (all three must pass)
+
+A candidate may be presented as a **finalist** only when all gates below pass independently:
+
+- **Gate A — Explains an existing unexplained anomaly:** The hypothesis explains the Step 1
+  observation better than the stated baseline and does not merely restate the observation.
+  Identify which evidence the explanation accounts for and which remains unexplained.
+- **Gate B — Fundamental paradigm shift:** The hypothesis changes a governing assumption,
+  causal assignment, dominant variable, or accepted mechanism. Incremental parameter adjustment,
+  a new label, or an adjacent-field template does not pass.
+- **Gate C — Sharp falsifiable experimental prediction:** State a measurable outcome, the variable
+  to manipulate, the predicted direction or quantitative range, the conditions, the control, and
+  an observation that would falsify the hypothesis. A vague call for “more experiments” fails.
+
+Record `PASS`, `FAIL`, or `BLOCKED` for each gate with supporting provenance. All three must be
+`PASS`; `BLOCKED` is not a pass. A finalist must also have completed Step 4 without unresolved
+mandatory search tracks and must not be `FALSIFIED` or `SCOOPED`.
+
+## Step 6 — Fail-Closed Provenance (applies to every step)
+
+1. Never fabricate or silently infer a citation, DOI, author, year, number, unit, figure/table
+   label, section name, quote, or supplementary-information (SI) detail.
+2. Every factual claim, mechanistic premise, quantitative value, counter-evidence item, and gate
+   decision must carry provenance with all three fields: `DOI`, `section`, and `figure/table`.
+   Use the literal `NOT_REPORTED` for a field absent from an inspected source. If the source could
+   not be inspected, use `ACCESS_FAILED` and do not assert the claim as source-supported.
+3. Distinguish `ACCESS_FAILED` (the information source could not be reached/read) from
+   `NOT_REPORTED` (the accessible source did not state the information). Distinguish both from a
+   documented negative result.
+4. Preserve source wording and units when extracting values. Any conversion or calculation must
+   retain the input values, formula, assumptions, and provenance for every input.
+5. A search snippet, abstract-only record, inaccessible PDF, or unavailable SI is not evidence that
+   the unseen full text or SI contains a particular result. State the access boundary explicitly.
+6. Never fill missing SI details from the main article, another paper, model memory, or plausible
+   conventions. Record SI as `ACCESS_FAILED` or `NOT_FOUND` as appropriate.
+7. When a required provenance field or decisive source is absent, fail closed: downgrade the claim
+   to unverified, block the affected gate, and do not promote the candidate.
+
+## Completion report
+
+Return (a) the anomaly statement, (b) pre-check calculations and unresolved inputs, (c) system
+irreplaceability result, (d) the four adversarial-search track results, (e) three finalist-gate
+statuses, (f) candidate verdict (`CONFIRMED`, `FALSIFIED`, `SCOOPED`, or `OPEN`), and (g) provenance
+for every claim. If no candidate passes every gate, report **no finalist** rather than relaxing
+the protocol.
