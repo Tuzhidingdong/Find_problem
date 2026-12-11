@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from html import unescape
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urljoin
 
@@ -65,6 +66,12 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         if isinstance(content, (bytes, bytearray))
         else str(content)
     )
+    probe = SimpleNamespace(
+        status_code=200, url="", headers={"Content-Type": "text/html"},
+        content=html.encode("utf-8", errors="replace"),
+    )
+    if is_webvpn_login_response(probe):
+        return False
     lowered = html.casefold()
     if any(marker in lowered for marker in (
         "sep.ucas.ac.cn", "wengine-auth", "统一身份认证", "session expired",
@@ -565,8 +572,13 @@ class LiteratureFetcher:
                 response = self._get(session, url)
                 if is_webvpn_login_response(response):
                     state = "AUTH_EXPIRED"
+                    self._webvpn_authenticated = False
                     continue
                 status = int(getattr(response, "status_code", 0) or 0)
+                if status in (401, 403):
+                    state = "AUTH_EXPIRED"
+                    self._webvpn_authenticated = False
+                    continue
                 if status != 200:
                     continue
                 html = _response_html(response)
