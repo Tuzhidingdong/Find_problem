@@ -128,9 +128,13 @@ class SearchEngine:
         params: dict[str, Any] = {"search": query, "per-page": min(limit, 200), "sort": "relevance_score:desc"}
         if filters:
             params["filter"] = ",".join(filters)
-        mailto = self.config.get("mailto") or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
+        mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
+                  or os.getenv("FIND_PROBLEM_CONTACT_EMAIL"))
         if mailto:
             params["mailto"] = mailto
+        api_key = self.config.get("openalex_api_key") or os.getenv("OPENALEX_API_KEY")
+        if api_key:
+            params["api_key"] = api_key
         data = self._get_json("OpenAlex", OPENALEX_URL, params)
         records = []
         for item in data.get("results", []) if isinstance(data, dict) else []:
@@ -370,7 +374,7 @@ class SearchEngine:
         if year_from is not None and year_to is not None and year_from > year_to:
             raise ValueError("year_from cannot exceed year_to")
         run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
-        if Path(run_id).name != run_id or run_id in (".", ".."):
+        if Path(run_id).name != run_id or "/" in run_id or "\\" in run_id or run_id in (".", ".."):
             raise ValueError("run_id must be a single safe path component")
         providers = [
             ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results)),
