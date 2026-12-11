@@ -55,11 +55,39 @@ def test_anomaly_extractor_covers_required_term_families():
     phrases = [
         "This remains unclear.", "The result was unexpected.", "Contrary to the model, the rate fell.",
         "This is a paradox.", "A deviation was observed.",
+        "The kinetics deviates from the expected trend.", "The response was anomalous.",
+        "A threshold separates the two regimes.", "A discontinuity appears at the transition.",
+        "This contradicts the proposed mechanism.",
         "The result cannot be explained by diffusion.", "Hysteresis persisted.", "An inversion occurred.",
     ]
     paper = ExtractedPaper(doi=DOI_A, sections=[PaperSection("Discussion", " ".join(phrases), prov())])
     found = extract_anomalies_from_paper(paper)
     assert len(found) == len(phrases)
+
+
+def test_statistical_deviation_caption_is_not_an_anomaly_but_genuine_deviation_is():
+    caption_paper = ExtractedPaper(
+        doi=DOI_A,
+        figures_tables=[FigureTableRecord(
+            "figure",
+            "Figure 1",
+            "Error bars represent standard deviation of three measurements.",
+            prov(figure_table="Figure 1"),
+        )],
+    )
+    assert extract_anomalies_from_paper(caption_paper) == []
+
+    results_paper = ExtractedPaper(
+        doi=DOI_A,
+        sections=[PaperSection(
+            "Results",
+            "A sharp deviation from Arrhenius kinetics was observed.",
+            prov(),
+        )],
+    )
+    anomalies = extract_anomalies_from_paper(results_paper)
+    assert len(anomalies) == 1
+    assert "deviation" in anomalies[0].matched_terms
 
 
 def test_quantitative_benchmark_extraction_from_typed_claims_keeps_provenance():
