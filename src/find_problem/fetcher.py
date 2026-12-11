@@ -73,27 +73,27 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         "access through your institution", "subscribe to read",
     )):
         return False
-    if re.search(r"<form\\b", lowered) and re.search(
+    if re.search(r"<form\b", lowered) and re.search(
         r"(?:password|passwd|username|用户名|密码)", lowered
     ):
         return False
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer)\\b[^>]*>.*?</\\1\\s*>",
+        r"<(script|style|noscript|nav|header|footer)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
     )
     plain = re.sub(r"<[^>]+>", " ", cleaned)
-    plain = re.sub(r"\\s+", " ", unescape(plain)).strip()
+    plain = re.sub(r"\s+", " ", unescape(plain)).strip()
     if len(plain) < 900:
         return False
     has_article_structure = bool(re.search(
-        r"<(?:article|main|section)\\b|itemprop\\s*=\\s*[\\\"']articleBody[\\\"']",
+        r"<(?:article|main|section)\b|itemprop\s*=\s*[\\"']articleBody[\\"']",
         cleaned, re.I,
     ))
     if not has_article_structure:
         return False
     headings = {
         re.sub(r"<[^>]+>", " ", match.group(1)).strip().casefold()
-        for match in re.finditer(r"<h[1-6]\\b[^>]*>(.*?)</h[1-6]\\s*>", cleaned, re.I | re.S)
+        for match in re.finditer(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", cleaned, re.I | re.S)
     }
     major = ("introduction", "results", "discussion", "methods", "methodology",
              "materials and methods", "conclusions", "conclusion")
@@ -693,6 +693,16 @@ class LiteratureFetcher:
                         doi=doi, main_status=MainFetchStatus.OK,
                         main_xml_path=str(xml_path), method_used="Local_Cache",
                     )
+            for directory in directories:
+                html_path = directory / f"{stem}.article.html"
+                try:
+                    if html_path.is_file() and is_valid_article_html(html_path.read_bytes()):
+                        return FetchResult(
+                            doi=doi, main_status=MainFetchStatus.OK,
+                            main_html_path=str(html_path), method_used="Local_Cache",
+                        )
+                except OSError:
+                    continue
         return None
 
     def fetch(
