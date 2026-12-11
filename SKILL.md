@@ -26,13 +26,20 @@ hypothesis.
 1. Run bibliographic search and screen abstracts plus open-access availability before requesting
    full-text downloads. The initial retrieval pass MUST use the fetch command with the OA-only flag;
    this mode disables both UCAS WebVPN and the Edge CDP fallback.
-2. Reuse verified local PDF / PMC XML cache entries before making network requests. A valid PMC
-   full-text XML is sufficient for reading and extraction unless a PDF is explicitly required.
-3. Escalate to WebVPN only for the 3–5 shortlisted decisive papers whose closed-access main text or
-   supplementary information is necessary to verify a conclusion.
-4. Every WebVPN attempt consumes the configured daily quota, including failed authentication or
-   unsuccessful downloads. Never bypass, reset, or silently override the local quota ledger. When
-   the cap is reached, stop and report the quota-exceeded condition.
+2. Reuse verified local PDF / PMC XML / publisher article HTML cache entries before making
+   network requests. PMC XML and valid publisher full-text HTML are sufficient for reading and
+   extraction unless a PDF is explicitly required. Online HTML reading and PMC XML cost **0 PDF
+   quota**.
+3. For shortlisted decisive papers, try the UCAS WebVPN online full-text HTML reader before a main
+   PDF download. Reserve WebVPN PDF downloads (including SI PDFs) for cases where full-text HTML is
+   unavailable or supplementary PDF files are required. Use `--require-pdf` only when a verified
+   main PDF is genuinely needed.
+4. The daily quota counts **only verified PDF files actually downloaded through WebVPN**. HTTP
+   errors, timeouts, authentication failures, redirects/login pages, corrupt/non-PDF responses,
+   PMC XML, and online HTML reading consume **0 PDF quota**. Check the remaining quota before each
+   WebVPN PDF request and record usage only after the downloaded bytes pass PDF validation. Never
+   bypass, reset, or silently override the local quota ledger. When no PDF quota remains, stop PDF
+   downloads and report the quota-exceeded condition; online HTML reading may still proceed.
 
 ## Step 1 — Anomaly-First (mandatory entry gate)
 
