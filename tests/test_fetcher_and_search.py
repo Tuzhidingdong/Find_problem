@@ -174,6 +174,8 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
                                 headers={"Content-Type": "text/html"})
         if "europepmc" in url:
             return FakeResponse(payload={"resultList": {"result": []}})
+        if "esearch.fcgi" in url:
+            return FakeResponse(payload={"esearchresult": {"idlist": []}})
         if "api.openalex.org" in url:
             return FakeResponse(status=404, content=b"not found")
         raise AssertionError(url)
@@ -282,6 +284,8 @@ def test_corrupt_or_html_payloads_are_rejected_even_after_all_tiers(tmp_path):
             return FakeResponse(content=b"<html>login</html>", headers={"Content-Type": "text/html"})
         if "europepmc" in url:
             return FakeResponse(payload={"resultList": {"result": []}})
+        if "esearch.fcgi" in url:
+            return FakeResponse(payload={"esearchresult": {"idlist": []}})
         if "api.openalex.org" in url:
             return FakeResponse(status=404, content=b"not found")
         raise AssertionError(url)
