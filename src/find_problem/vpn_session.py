@@ -147,6 +147,7 @@ class VpnSession:
         self._session_factory = session_factory
         self.auth_state = "UNKNOWN"
         self.last_error: str | None = None
+        self.cookie_count = 0
 
     def _ensure_http_session(self) -> Any:
         if self.session is None:
@@ -188,12 +189,14 @@ class VpnSession:
                 count += 1
             except (AttributeError, TypeError):
                 self.last_error = "session_cookie_adapter_unsupported"
+                self.cookie_count = 0
                 return 0
+        self.cookie_count = count
         return count
 
     def _fresh_heartbeat(self) -> bool:
         path = self.heartbeat_status_file
-        if path is None or not path.is_file() or self.cookie_file is None:
+        if path is None or not path.is_file() or self.cookie_file is None or self.cookie_count < 1:
             return False
         try:
             status = json.loads(path.read_text(encoding="utf-8"))
