@@ -1,0 +1,42 @@
+# Runtime outputs and local configuration
+runs/
+.env
+.env.*
+!.env.example
+
+# Research documents and downloaded artifacts
+*.pdf
+
+# Authentication, cookies, browser sessions, and local profiles
+.cookies
+cookies
+cookies/
+cookies*
+*.cookie
+*.cookies
+*.session
+.session
+session/
+sessions/
+storage_state*.json
+*storage-state*.json
+playwright/.auth/
+
+# Python bytecode and test/build caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Virtual environments and editor/OS noise
+.venv/
+venv/
+ENV/
+.DS_Store
+Thumbs.db
