@@ -88,10 +88,10 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     plain = re.sub(r"\s+", " ", unescape(plain)).strip()
     if len(plain) < 900:
         return False
-    has_article_structure = bool(re.search(
-        r"<(?:article|main|section)\b|itemprop\s*=\s*[\\"']articleBody[\\"']",
-        cleaned, re.I,
-    ))
+    has_article_structure = bool(
+        re.search(r"<(?:article|main|section)\b", cleaned, re.I)
+        or re.search(r"""itemprop\s*=\s*["']articleBody["']""", cleaned, re.I)
+    )
     if not has_article_structure:
         return False
     headings = {
