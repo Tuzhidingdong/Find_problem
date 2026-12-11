@@ -310,18 +310,21 @@ class SearchEngine:
 
     @staticmethod
     def _merge_records(records: list[PaperRecord]) -> list[PaperRecord]:
-        merged: dict[str, PaperRecord] = {}
-        title_to_key: dict[str, str] = {}
+        """Deduplicate by normalized DOI first, then normalized title, preserving all indexes."""
+        merged: list[PaperRecord] = []
+        doi_index: dict[str, int] = {}
+        title_index: dict[str, int] = {}
         for incoming in records:
-            key = _record_key(incoming)
+            doi_key = normalize_doi(incoming.doi)
             title_key = normalize_title(incoming.title)
-            if key == "title:" and not title_key:
-                continue
-            existing_key = key if key in merged else title_to_key.get(title_key, key)
-            if existing_key not in merged:
-                merged[existing_key] = incoming
+            index = doi_index.get(doi_key) if doi_key else None
+            if index is None and title_key:
+                index = title_index.get(title_key)
+            if index is None:
+                index = len(merged)
+                merged.append(incoming)
             else:
-                current = merged[existing_key]
+                current = merged[index]
                 for field in ("doi", "title", "authors", "journal", "year", "abstract",
                               "urls", "open_access_pdf", "si_urls"):
                     old_value, new_value = getattr(current, field), getattr(incoming, field)
@@ -329,19 +332,22 @@ class SearchEngine:
                         setattr(current, field, new_value)
                     elif field in ("urls", "si_urls") and isinstance(old_value, list) and isinstance(new_value, list):
                         setattr(current, field, list(dict.fromkeys(old_value + new_value)))
-                sources = list(dict.fromkeys(str(current.source).split(";") + str(incoming.source).split(";")))
-                current.source = ";".join(x for x in sources if x and x != NOT_REPORTED)
-                if normalize_doi(current.doi):
-                    merged.pop(existing_key, None)
-                    existing_key = "doi:" + normalize_doi(current.doi)
-                    merged[existing_key] = current
-            if title_key:
-                title_to_key[title_key] = existing_key
-            doi_key = normalize_doi(incoming.doi)
+                sources = list(dict.fromkeys(
+                    [part for part in str(current.source).split(";") if part and part != NOT_REPORTED]
+                    + [part for part in str(incoming.source).split(";") if part and part != NOT_REPORTED]
+                ))
+                current.source = ";".join(sources) if sources else NOT_REPORTED
+            final_doi = normalize_doi(merged[index].doi)
+            final_title = normalize_title(merged[index].title)
+            if final_doi:
+                doi_index[final_doi] = index
             if doi_key:
-                merged.setdefault("doi:" + doi_key, merged.pop(existing_key))
-                title_to_key[title_key] = "doi:" + doi_key if title_key else existing_key
-        return list(merged.values())
+                doi_index[doi_key] = index
+            if final_title:
+                title_index[final_title] = index
+            if title_key:
+                title_index[title_key] = index
+        return merged
 
     def search(
         self,
