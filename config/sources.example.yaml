@@ -1,0 +1,44 @@
+# Copy to sources.yaml and keep all credentials in environment variables.
+# No API keys, cookies, session tokens, or private account data belong in this file.
+
+search:
+  default_limit: 20
+  max_results_per_source: 100
+  require_doi_when_available: true
+  preserve_access_status: true
+
+sources:
+  crossref:
+    enabled: true
+    kind: metadata_api
+    base_url: https://api.crossref.org/works
+    mailto_env: CROSSREF_MAILTO
+  openalex:
+    enabled: true
+    kind: scholarly_metadata_api
+    base_url: https://api.openalex.org/works
+    api_key_env: OPENALEX_API_KEY
+  europe_pmc:
+    enabled: true
+    kind: biomedical_literature_api
+    base_url: https://www.ebi.ac.uk/europepmc/webservices/rest
+  semantic_scholar:
+    enabled: false
+    kind: scholarly_metadata_api
+    base_url: https://api.semanticscholar.org/graph/v1
+    api_key_env: SEMANTIC_SCHOLAR_API_KEY
+
+retrieval:
+  download_main_pdf: true
+  download_supplementary_information: true
+  output_dir: runs/fetched
+  on_access_failure: ACCESS_FAILED
+  on_missing_reported_data: NOT_REPORTED
+
+provenance:
+  required_fields:
+    - doi
+    - section
+    - figure_table
+  missing_field_token: NOT_REPORTED
+  inaccessible_source_token: ACCESS_FAILED
