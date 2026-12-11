@@ -115,7 +115,7 @@ def test_cached_article_html_is_reused_without_network(tmp_path):
     output = tmp_path / "cache"
     output.mkdir()
     doi = "10.1021/acs.cached-html"
-    target = output / "10_1021_acs.cached-html.article.html"
+    target = output / "10_1021_acs_cached-html.article.html"
     target.write_text(article_html(), encoding="utf-8")
 
     def fail_network(url, kwargs):
