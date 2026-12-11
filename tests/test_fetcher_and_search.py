@@ -59,13 +59,16 @@ class RoutingSession:
 
 
 class FakeVPN:
-    def __init__(self, session, state="HEALTHY"):
+    def __init__(self, session, state="HEALTHY", events=None):
         self.session = session
         self.auth_state = state
         self.calls = 0
+        self.events = events
 
     def ensure_authenticated(self):
         self.calls += 1
+        if self.events is not None:
+            self.events.append("vpn-auth")
         return self.auth_state == "HEALTHY"
 
 
@@ -161,13 +164,22 @@ def test_search_year_and_journal_filters_are_applied(tmp_path):
 
 
 def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_path):
-    oa = QueueSession([
-        FakeResponse(content=b"<html>publisher paywall</html>", headers={"Content-Type": "text/html"}),
-        FakeResponse(payload={"resultList": {"result": []}}),
-        FakeResponse(status=404, content=b"not found"),
-    ])
+    timeline = []
+
+    def handler(url, kwargs):
+        timeline.append(url)
+        if url == "https://oa.test/article.pdf":
+            return FakeResponse(content=b"<html>publisher paywall</html>",
+                                headers={"Content-Type": "text/html"})
+        if "europepmc" in url:
+            return FakeResponse(payload={"resultList": {"result": []}})
+        if "api.openalex.org" in url:
+            return FakeResponse(status=404, content=b"not found")
+        raise AssertionError(url)
+
+    oa = RoutingSession(handler)
     vpn_http = QueueSession([FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"})])
-    vpn = FakeVPN(vpn_http)
+    vpn = FakeVPN(vpn_http, events=timeline)
     fetcher = LiteratureFetcher(session=oa, vpn_session=vpn, min_pdf_bytes=100)
     paper = PaperRecord(doi="10.1021/example", open_access_pdf="https://oa.test/article.pdf")
 
@@ -176,7 +188,7 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
     assert result.main_status is MainFetchStatus.OK
     assert result.method_used == "Tier2_UCAS_WebVPN"
     assert result.main_pdf_path is not None
-    assert oa.calls[0][0] == "https://oa.test/article.pdf"
+    assert timeline.index("https://oa.test/article.pdf") < timeline.index("vpn-auth")
     assert vpn.calls == 1
     assert vpn_http.calls[0][0] == PROXY_BASES["acs"] + "doi/pdf/10.1021/example"
 
@@ -264,11 +276,16 @@ def test_http_401_and_sep_login_detection():
 
 
 def test_corrupt_or_html_payloads_are_rejected_even_after_all_tiers(tmp_path):
-    oa = QueueSession([
-        FakeResponse(content=b"<html>login</html>", headers={"Content-Type": "text/html"}),
-        FakeResponse(payload={"resultList": {"result": []}}),
-        FakeResponse(status=404, content=b"not found"),
-    ])
+    def handler(url, kwargs):
+        if url == "https://oa.test/paper.pdf":
+            return FakeResponse(content=b"<html>login</html>", headers={"Content-Type": "text/html"})
+        if "europepmc" in url:
+            return FakeResponse(payload={"resultList": {"result": []}})
+        if "api.openalex.org" in url:
+            return FakeResponse(status=404, content=b"not found")
+        raise AssertionError(url)
+
+    oa = RoutingSession(handler)
     vpn_http = QueueSession([FakeResponse(content=b"not a pdf" + b"x" * 300_000)])
     fetcher = LiteratureFetcher(
         session=oa, vpn_session=FakeVPN(vpn_http),
