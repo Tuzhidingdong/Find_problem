@@ -132,7 +132,8 @@ class WhiteSpaceAuditMatrix:
             )
         rows.extend(["", "## Finalist gates", "", "| Gate | Score | Status | Rationale |", "|---|---:|---|---|"])
         for gate in self.finalist_gates:
-            rows.append(f"| {gate.name} | {gate.score}/{gate.maximum} | {gate.status} | {gate.rationale.replace('|', '\\|')} |")
+            escaped_rationale = gate.rationale.replace("|", "\\|")
+            rows.append(f"| {gate.name} | {gate.score}/{gate.maximum} | {gate.status} | {escaped_rationale} |")
         state = "survives" if self.overall_survives else "does not yet pass"
         rows.extend(["", f"**Overall:** {self.overall_score}/{self.maximum_score}; candidate {state} the finalist gates.",
                      "", "A planned search is not evidence of execution. Unreviewed vectors remain `NOT_RUN`."])
