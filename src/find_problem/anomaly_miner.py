@@ -10,12 +10,29 @@ from find_problem.schemas import ExtractedPaper, Provenance
 
 ANOMALY_TERMS = (
     "remains unclear", "remain unclear", "unexpected", "contrary to", "paradox",
-    "deviation", "cannot be explained by", "hysteresis", "inversion",
+    "deviation", "deviates from", "anomalous", "threshold", "discontinuity",
+    "contradicts", "cannot be explained by", "hysteresis", "inversion",
 )
 _ANOMALY_RE = re.compile(
     r"\b(?:remains?\s+unclear|unexpected(?:ly)?|contrary\s+to|paradox(?:ical)?|"
-    r"deviation|cannot\s+be\s+explained\s+by|hysteresis|inversion)\b", re.I,
+    r"deviation|deviat(?:e|es|ed|ing)\s+from|anomalous|thresholds?|discontinuity|"
+    r"contradicts?|cannot\s+be\s+explained\s+by|hysteresis|inversion)\b", re.I,
 )
+_STATISTICAL_DEVIATION_PREFIX_RE = re.compile(r"\b(?:relative\s+)?standard\s+$", re.I)
+_ERROR_BAR_CAPTION_RE = re.compile(r"\berror\s*bars?\s+(?:represent|show|indicate)\b", re.I)
+_UNEXPECTED_DEVIATION_RE = re.compile(r"\b(?:unexpected\s+)?deviation\s+from\b", re.I)
+
+
+def _is_statistical_deviation_match(sentence: str, match: re.Match[str]) -> bool:
+    """Ignore generic deviation hits when they describe standard-deviation captions."""
+    if match.group(0).lower() != "deviation":
+        return False
+    if _STATISTICAL_DEVIATION_PREFIX_RE.search(sentence[:match.start()]):
+        return True
+    return bool(
+        _ERROR_BAR_CAPTION_RE.search(sentence)
+        and not _UNEXPECTED_DEVIATION_RE.search(sentence)
+    )
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _VALUE_RE = re.compile(
     rf"(?P<value>{_NUMBER})(?:\s*(?:±|\+/-)\s*(?P<error>{_NUMBER}))?\s*"
@@ -190,7 +207,11 @@ def extract_anomalies_from_paper(paper: ExtractedPaper | Mapping[str, Any] | Any
     doi = str(_get(paper, "doi", default="") or "")
     for location, section, text, _, provenance in _paper_sources(paper):
         for sentence in _split_sentences(text):
-            matched = tuple(dict.fromkeys(m.group(0).lower() for m in _ANOMALY_RE.finditer(sentence)))
+            matched = tuple(dict.fromkeys(
+                m.group(0).lower()
+                for m in _ANOMALY_RE.finditer(sentence)
+                if not _is_statistical_deviation_match(sentence, m)
+            ))
             if matched:
                 records.append(AnomalyRecord(doi, sentence, matched, _classify_anomaly(matched), provenance))
     return records
