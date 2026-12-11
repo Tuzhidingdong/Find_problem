@@ -105,9 +105,10 @@ def test_doctor_succeeds_without_network_access(capsys):
     assert "doctor: OK" in capsys.readouterr().out
 
 
-def test_scaffold_command_fails_explicitly_until_handler_is_injected(capsys):
-    assert main(["search", "--query", "an unexplained contradiction"]) == 2
-    assert "NOT_IMPLEMENTED" in capsys.readouterr().err
+def test_default_commands_have_real_handlers_and_handler_injection_still_works():
+    args = build_parser().parse_args(["search", "--query", "an unexplained contradiction"])
+    assert callable(args.handler)
+    assert args.handler.__name__ == "_search"
 
 
 def test_downstream_agent_can_inject_handler(capsys):
