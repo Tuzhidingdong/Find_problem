@@ -185,11 +185,6 @@ class LiteratureFetcher:
                 pass
         pmcid = None
         try:
-            response = self._get(
-                self.session, "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
-            )
-            # The request above is intentionally not used for lookup; issue the DOI query with params below.
-            del response
             response = self.session.get(
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                 params={"query": f"EXT_ID:{doi}", "format": "json", "resultType": "core", "pageSize": 5},
@@ -258,7 +253,7 @@ class LiteratureFetcher:
             if int(response.status_code) != 200:
                 return
             xml = _response_html(response)
-            for url in re.findall(r'href=[\"']([^\"']+)[\"']', xml, re.I):
+            for url in re.findall(r"href=[\"']([^\"']+)[\"']", xml, re.I):
                 value = unescape(url)
                 if value.lower().endswith(".pdf"):
                     candidates.append(value)
@@ -314,11 +309,11 @@ class LiteratureFetcher:
                 urls.append(resolved)
 
         if response_html:
-            for link in re.findall(r'href=[\"']([^\"']*articlepdf[^\"']*)[\"']', response_html, re.I):
+            for link in re.findall(r"href=[\"']([^\"']*articlepdf[^\"']*)[\"']", response_html, re.I):
                 add(link)
             for pattern in (
-                r'<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']',
-                r'<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+name=[\"']citation_pdf_url[\"']',
+                r"<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']"
+                r"<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']"
             ):
                 for link in re.findall(pattern, response_html, re.I):
                     add(link)
@@ -450,7 +445,7 @@ class LiteratureFetcher:
                         response = self._get(self.session, url)
                         if int(response.status_code) == 200 and not is_webvpn_login_response(response):
                             landing_html = _response_html(response)
-                            si_candidates.extend(_extract_si_links(landing_html, str(getattr(response, "url", url)))
+                            si_candidates.extend(_extract_si_links(landing_html, str(getattr(response, "url", url))))
                             break
                     except Exception:
                         continue
