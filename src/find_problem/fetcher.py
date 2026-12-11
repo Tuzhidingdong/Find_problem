@@ -320,11 +320,10 @@ class LiteratureFetcher:
             except Exception:
                 pass
         pmcid = None
-        europe_pmc_failed = False
         try:
             response = self.session.get(
                 "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
-                params={"query": f"EXT_ID:{doi}", "format": "json", "resultType": "core", "pageSize": 5},
+                params={"query": f'DOI:"{doi}"', "format": "json", "resultType": "core", "pageSize": 5},
                 timeout=self.timeout,
             )
             if int(response.status_code) == 200:
@@ -336,20 +335,17 @@ class LiteratureFetcher:
                         url = full.get("url")
                         if isinstance(url, str) and url.startswith("http"):
                             candidates.append(url)
-            else:
-                europe_pmc_failed = True
         except Exception:
-            europe_pmc_failed = True
+            pass
         if pmcid:
             clean_pmcid = str(pmcid).upper()
             candidates.extend([
                 f"https://pmc.ncbi.nlm.nih.gov/articles/{clean_pmcid}/pdf/",
                 f"https://www.ncbi.nlm.nih.gov/pmc/articles/{clean_pmcid}/pdf/",
             ])
-            if not self._save_pmc_xml(clean_pmcid):
-                europe_pmc_failed = True
+            self._save_pmc_xml(clean_pmcid)
             self._pmc_oa_package_urls(clean_pmcid, candidates)
-        if europe_pmc_failed:
+        if getattr(self, "_pending_pmc_xml", None) is None:
             self._fetch_ncbi_pmc_xml_by_doi(doi)
         # OpenAlex is a second independent OA metadata resolver.
         try:

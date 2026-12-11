@@ -54,6 +54,8 @@ class FakeVPN:
 def empty_metadata_handler(url, kwargs):
     if "europepmc" in url:
         return FakeResponse(payload={"resultList": {"result": []}})
+    if "esearch.fcgi" in url:
+        return FakeResponse(payload={"esearchresult": {"idlist": []}})
     if "api.openalex.org" in url:
         return FakeResponse(status=404, content=b"")
     raise AssertionError(f"unexpected request: {url}")
@@ -62,6 +64,7 @@ def empty_metadata_handler(url, kwargs):
 def test_pmc_xml_short_circuits_webvpn(tmp_path):
     def handler(url, kwargs):
         if url.endswith("/search"):
+            assert kwargs["params"]["query"] == 'DOI:"10.1073/pnas.1234567890"'
             return FakeResponse(payload={"resultList": {"result": [{
                 "pmcid": "PMC12345",
                 "fullTextUrlList": {"fullTextUrl": []},
@@ -92,6 +95,7 @@ def test_pmc_xml_short_circuits_webvpn(tmp_path):
 def test_ncbi_eutils_supplies_pmc_xml_when_europe_pmc_times_out(tmp_path):
     def handler(url, kwargs):
         if "europepmc" in url:
+            assert kwargs["params"]["query"] == 'DOI:"10.1021/acs.test"'
             raise TimeoutError("Europe PMC timeout")
         if "esearch.fcgi" in url:
             assert kwargs["params"]["db"] == "pmc"
@@ -111,6 +115,43 @@ def test_ncbi_eutils_supplies_pmc_xml_when_europe_pmc_times_out(tmp_path):
     )
 
     result = fetcher.fetch("10.1021/acs.test", tmp_path, include_si=False)
+
+    assert result.main_status is MainFetchStatus.OK
+    assert result.method_used == "Tier1_PMC_XML"
+    assert Path(result.main_xml_path).read_bytes() == PMC_XML
+    assert vpn.calls == 0
+
+
+
+def test_ncbi_eutils_fallback_runs_when_europe_pmc_returns_empty_results(tmp_path):
+    doi = "10.1073/pnas.2613985123"
+
+    def handler(url, kwargs):
+        if "europepmc" in url:
+            assert kwargs["params"]["query"] == f'DOI:"{doi}"'
+            return FakeResponse(payload={"resultList": {"result": []}})
+        if "esearch.fcgi" in url:
+            assert kwargs["params"] == {
+                "db": "pmc", "term": f'"{doi}"[AID]', "retmode": "json",
+            }
+            return FakeResponse(payload={"esearchresult": {"idlist": ["13715810"]}})
+        if "efetch.fcgi" in url:
+            assert kwargs["params"] == {
+                "db": "pmc", "id": "13715810", "retmode": "xml",
+            }
+            return FakeResponse(content=PMC_XML)
+        if "api.openalex.org" in url:
+            return FakeResponse(status=404)
+        raise AssertionError(f"unexpected request: {url}")
+
+    session = RoutingSession(handler)
+    vpn = FakeVPN()
+    fetcher = LiteratureFetcher(
+        session=session, vpn_session=vpn, min_pdf_bytes=32,
+        config={"vpn": {"quota_file": str(tmp_path / "quota.json")}},
+    )
+
+    result = fetcher.fetch(doi, tmp_path, include_si=False, oa_only=True)
 
     assert result.main_status is MainFetchStatus.OK
     assert result.method_used == "Tier1_PMC_XML"
