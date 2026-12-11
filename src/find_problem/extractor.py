@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -88,6 +89,104 @@ def _xml_text(element: ET.Element | None) -> str:
     if element is None:
         return ""
     return _norm_space(" ".join(element.itertext()))
+
+
+class _PublisherHTMLParser(HTMLParser):
+    """Small stdlib parser that retains article blocks while excluding page chrome."""
+
+    _SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "aside"}
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+        "meta", "param", "source", "track", "wbr",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[tuple[str, str, str]] = []
+        self.si_links: list[str] = []
+        self.current_heading = "Unclassified"
+        self._skip_stack: list[str] = []
+        self._context_stack: list[tuple[str, str]] = []
+        self._capture: dict[str, Any] | None = None
+
+    @staticmethod
+    def _attrs(attrs: list[tuple[str, str | None]]) -> dict[str, str]:
+        return {key.lower(): str(value or "") for key, value in attrs}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        values = self._attrs(attrs)
+        if self._skip_stack:
+            if tag not in self._VOID_TAGS:
+                self._skip_stack.append(tag)
+            return
+        marker = (values.get("id", "") + " " + values.get("class", "")).casefold()
+        if tag in self._SKIP_TAGS or any(
+            term in marker for term in ("ref-list", "references", "bibliography",
+                                        "footnotes", "site-header", "site-footer")
+        ):
+            if tag not in self._VOID_TAGS:
+                self._skip_stack.append(tag)
+            return
+        if tag == "a":
+            href = values.get("href", "").strip()
+            lowered = href.casefold()
+            if href and any(term in lowered for term in (
+                "suppinfo", "supporting", "supplement", "si.pdf", "supplementary",
+            )):
+                if href not in self.si_links:
+                    self.si_links.append(href)
+        if any(term in marker for term in ("abstract", "abstract-content")) and tag in (
+            "section", "div", "article",
+        ):
+            self._context_stack.append((tag, self.current_heading))
+            self.current_heading = "Abstract"
+        is_heading = tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
+        is_caption_container = "caption" in marker
+        if self._capture is None and (
+            tag in {"title", "p", "li", "figcaption", "caption"}
+            or is_heading or is_caption_container
+        ):
+            kind = "heading" if is_heading else (
+                "title" if tag == "title" else
+                "caption" if tag in {"figcaption", "caption"} or is_caption_container else
+                "paragraph"
+            )
+            self._capture = {
+                "tag": tag,
+                "kind": kind,
+                "text": [],
+                "heading": self.current_heading,
+            }
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self._skip_stack:
+            for index in range(len(self._skip_stack) - 1, -1, -1):
+                if self._skip_stack[index] == tag:
+                    del self._skip_stack[index:]
+                    break
+            return
+        if self._capture is not None and self._capture["tag"] == tag:
+            captured = " ".join("".join(self._capture["text"]).split())
+            kind = str(self._capture["kind"])
+            heading = str(self._capture["heading"])
+            if captured:
+                self.blocks.append((kind, captured, heading))
+                if kind == "heading":
+                    self.current_heading = heading
+            self._capture = None
+        if self._context_stack and self._context_stack[-1][0] == tag:
+            _context_tag, previous_heading = self._context_stack.pop()
+            self.current_heading = previous_heading
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_stack and self._capture is not None:
+            self._capture["text"].append(data)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
 
 class LiteratureExtractor:
@@ -261,6 +360,93 @@ class LiteratureExtractor:
                     ))
         return title
 
+    def _extract_article_html(
+        self,
+        path: Path,
+        doi: str,
+        sections: list[PaperSection],
+        figures: list[FigureTableRecord],
+        limitations: list[StatedLimitation],
+    ) -> str:
+        """Extract named full-text sections and captions from publisher HTML."""
+        html = path.read_text(encoding="utf-8", errors="replace")
+        parser = _PublisherHTMLParser()
+        parser.feed(html)
+        parser.close()
+
+        title = ""
+        for kind, text, _heading in parser.blocks:
+            if kind == "title" and text:
+                title = text
+                break
+        if not title:
+            title = next(
+                (text for kind, text, _heading in parser.blocks
+                 if kind == "heading" and text and not self._heading(text)),
+                "",
+            )
+        if title:
+            sections.append(PaperSection(
+                "Title", f"[Main Text, HTML] {title}",
+                Provenance(doi, "Title", "NOT_REPORTED"),
+            ))
+
+        allowed_sections = {
+            "Abstract", "Introduction", "Results", "Results and Discussion",
+            "Discussion", "Methods", "Conclusions", "Limitations/Outlook",
+        }
+        section_chunks: dict[str, list[str]] = {}
+        for kind, text, heading in parser.blocks:
+            if kind != "paragraph":
+                continue
+            normalized_heading = self._heading(heading) or heading
+            normalized_heading = self._classify_heading(normalized_heading)
+            if normalized_heading in allowed_sections and text:
+                section_chunks.setdefault(normalized_heading, []).append(text)
+
+        for heading, chunks in section_chunks.items():
+            text = "\n".join(f"[Main Text, HTML] {chunk}" for chunk in chunks).strip()
+            sections.append(PaperSection(
+                heading, text, Provenance(doi, heading, "NOT_REPORTED"),
+            ))
+            if heading == "Limitations/Outlook":
+                limitations.append(StatedLimitation(
+                    text, Provenance(doi, heading, "NOT_REPORTED"),
+                ))
+
+        figure_number = 0
+        table_number = 0
+        for _kind, caption, _heading in parser.blocks:
+            if _kind != "caption":
+                continue
+            match = CAPTION_RE.match(caption)
+            if match:
+                label = match.group(1)
+                body = match.group(2) or caption
+            else:
+                if caption.casefold().startswith("table"):
+                    table_number += 1
+                    label = f"Table {table_number}"
+                else:
+                    figure_number += 1
+                    label = f"Figure {figure_number}"
+                body = caption
+            kind = "table" if label.casefold().startswith("table") else "figure"
+            figures.append(FigureTableRecord(
+                kind=kind,
+                label=label,
+                caption=f"[Main Text, HTML] {body}".strip(),
+                provenance=Provenance(doi, "Figure/Table captions", label),
+            ))
+
+        if parser.si_links:
+            links_text = "\n".join(f"[Main Text, HTML] {url}" for url in parser.si_links)
+            sections.append(PaperSection(
+                "Supplementary Information Links", links_text,
+                Provenance(doi, "Supplementary Information Links", "NOT_REPORTED"),
+            ))
+        return title
+
     def extract(
         self,
         doi: str,
@@ -268,12 +454,13 @@ class LiteratureExtractor:
         pdf_path: str | Path | None = None,
         si_pdf_paths: list[str | Path] | None = None,
         xml_path: str | Path | None = None,
+        html_path: str | Path | None = None,
         output_json: str | Path | None = None,
     ) -> ExtractedPaper:
         """Extract main text, SI, abstract, named sections and figure/table captions.
 
-        PDF page numbers are one-based. PMC XML has no stable PDF pagination and is
-        explicitly tagged p.XML rather than inventing a page number.
+        PDF page numbers are one-based. PMC XML and publisher HTML are tagged with
+        their source type rather than inventing PDF page numbers.
         """
         clean_doi = str(doi or "").strip()
         if not clean_doi:
@@ -288,6 +475,9 @@ class LiteratureExtractor:
         if pdf_path is not None:
             title = self._extract_pdf(Path(pdf_path), clean_doi, "Main Text",
                                       sections, figures, limitations) or title
+        if html_path is not None:
+            title = self._extract_article_html(Path(html_path), clean_doi,
+                                               sections, figures, limitations) or title
         for si_path in si_pdf_paths or []:
             self._extract_pdf(Path(si_path), clean_doi, "SI", sections, figures, limitations)
         # Prefer the XML title if the PDF's first page starts with a journal masthead.
