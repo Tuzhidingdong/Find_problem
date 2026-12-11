@@ -185,9 +185,10 @@ def _extract(args: argparse.Namespace) -> int:
     try:
         from find_problem.extractor import LiteratureExtractor
 
-        if not args.pdf and not args.xml and not args.html:
+        html_path = getattr(args, "html", None)
+        if not args.pdf and not args.xml and not html_path:
             raise ValueError("provide at least one of --pdf, --xml, or --html")
-        input_paths = [args.pdf, args.xml, args.html, *(args.si_pdf or [])]
+        input_paths = [args.pdf, args.xml, html_path, *(args.si_pdf or [])]
         missing = [str(path) for path in input_paths if path and not Path(path).expanduser().is_file()]
         if missing:
             raise FileNotFoundError("input file(s) not found: " + ", ".join(missing))
@@ -201,7 +202,7 @@ def _extract(args: argparse.Namespace) -> int:
             args.doi,
             pdf_path=args.pdf,
             xml_path=args.xml,
-            html_path=args.html,
+            html_path=html_path,
             si_pdf_paths=args.si_pdf,
             output_json=output_json,
         )
