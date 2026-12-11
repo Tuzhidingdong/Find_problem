@@ -418,7 +418,10 @@ class LiteratureFetcher:
             if main_bytes is not None:
                 method = "Tier2_UCAS_WebVPN"
         if main_bytes is None and self.edge_cdp_fallback is not None:
-            candidate_urls = list(dict.fromkeys(oa_candidates + vpn_candidates + self._build_publisher_candidates(clean_doi)))
+            candidate_urls = list(dict.fromkeys(
+                oa_candidates + vpn_candidates + self._build_publisher_candidates(clean_doi)
+                + [f"https://doi.org/{clean_doi}"]
+            ))
             try:
                 browser_bytes = self.edge_cdp_fallback(clean_doi, candidate_urls)
             except Exception:
@@ -444,7 +447,7 @@ class LiteratureFetcher:
         ))
         landing_pages = _as_urls(paper.urls) if paper is not None else []
         landing_pages.append(f"https://doi.org/{clean_doi}")
-        for url in list(dict.fromkeys(landing_pages)):
+        for url in (list(dict.fromkeys(landing_pages)) if include_si else []):
             if "pdf" in url.lower():
                 continue
             try:
