@@ -153,9 +153,11 @@ class SearchEngine:
                         urls.append(candidate)
             best = item.get("best_oa_location") or {}
             pdf = best.get("pdf_url") or NOT_REPORTED
+            primary_location = item.get("primary_location") or {}
+            primary_source = primary_location.get("source") or {}
             records.append(PaperRecord(
                 doi=doi or NOT_REPORTED, title=title, authors=_list_or_not_reported(authors),
-                journal=_as_text((item.get("primary_location") or {}).get("source", {}).get("display_name")),
+                journal=_as_text(primary_source.get("display_name")),
                 year=_year(item.get("publication_year")), abstract=_openalex_abstract(item.get("abstract_inverted_index")),
                 urls=_list_or_not_reported(urls), open_access_pdf=pdf, source="OpenAlex",
             ))
@@ -368,6 +370,8 @@ class SearchEngine:
         if year_from is not None and year_to is not None and year_from > year_to:
             raise ValueError("year_from cannot exceed year_to")
         run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        if Path(run_id).name != run_id or run_id in (".", ".."):
+            raise ValueError("run_id must be a single safe path component")
         providers = [
             ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results)),
             ("Crossref", lambda: self._crossref(query, year_from, year_to, max_results)),
