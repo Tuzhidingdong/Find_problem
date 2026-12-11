@@ -162,6 +162,7 @@ class VpnSession:
 
     def load_cookies(self) -> int:
         """Load cookies from an explicitly configured JSON export; return count, never values."""
+        self.cookie_count = 0
         if self.cookie_file is None or not self.cookie_file.is_file():
             return 0
         try:
