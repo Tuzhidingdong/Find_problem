@@ -185,9 +185,9 @@ def _extract(args: argparse.Namespace) -> int:
     try:
         from find_problem.extractor import LiteratureExtractor
 
-        if not args.pdf and not args.xml:
-            raise ValueError("provide at least one of --pdf or --xml")
-        input_paths = [args.pdf, args.xml, *(args.si_pdf or [])]
+        if not args.pdf and not args.xml and not args.html:
+            raise ValueError("provide at least one of --pdf, --xml, or --html")
+        input_paths = [args.pdf, args.xml, args.html, *(args.si_pdf or [])]
         missing = [str(path) for path in input_paths if path and not Path(path).expanduser().is_file()]
         if missing:
             raise FileNotFoundError("input file(s) not found: " + ", ".join(missing))
@@ -201,6 +201,7 @@ def _extract(args: argparse.Namespace) -> int:
             args.doi,
             pdf_path=args.pdf,
             xml_path=args.xml,
+            html_path=args.html,
             si_pdf_paths=args.si_pdf,
             output_json=output_json,
         )
@@ -503,6 +504,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     extract.add_argument("--doi", required=True)
     extract.add_argument("--pdf", help="path to the retrieved main PDF")
     extract.add_argument("--xml", help="path to a PMC/JATS XML article")
+    extract.add_argument("--html", help="path to a publisher full-text HTML article")
     extract.add_argument("--si-pdf", action="append", default=[], help="SI PDF path; may be repeated")
     extract.add_argument("--output", default="runs/extracted", help="output directory or JSON file")
     extract.set_defaults(handler=defaults["extract"])
