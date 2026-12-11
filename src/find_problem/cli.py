@@ -1,47 +1,454 @@
-"""Command-line entry point and stable handler interfaces for staged implementation."""
+"""Executable CLI for search, retrieval, extraction, falsification, and readiness checks."""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
+import os
+import re
 import sys
+import uuid
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
 COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor")
 
 
-def _not_implemented(command: str) -> CommandHandler:
-    def handler(_args: argparse.Namespace) -> int:
-        print(
-            f"{command}: NOT_IMPLEMENTED (handler is an integration seam for the next agent stage)",
-            file=sys.stderr,
-        )
-        return 2
+def _load_config(path: str | None) -> dict[str, Any]:
+    """Load an optional YAML config. A missing default config means use defaults."""
+    if not path:
+        return {}
+    config_path = Path(path).expanduser()
+    if not config_path.is_file():
+        return {}
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - covered by doctor in minimal installs
+        raise RuntimeError("PyYAML is required to read the source configuration") from exc
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(payload, dict):
+        raise ValueError(f"configuration must contain a YAML mapping: {config_path}")
+    return payload
 
-    return handler
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _safe_stem(value: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value)).strip("._-")
+    return stem[:100] or "report"
+
+
+def _search(args: argparse.Namespace) -> int:
+    try:
+        from find_problem.search_engine import SearchEngine
+
+        config = _load_config(args.config)
+        configured_limit = (config.get("search") or {}).get("default_limit", 20)
+        limit = args.limit if args.limit is not None else int(configured_limit)
+        if limit < 1:
+            raise ValueError("--limit must be greater than zero")
+        run_id = args.run_id or (
+            datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        )
+        engine = SearchEngine(config=config, run_root=args.output_root)
+        records = engine.search(
+            args.query,
+            year_from=args.year_from,
+            year_to=args.year_to,
+            journal=args.journal,
+            max_results=limit,
+            run_id=run_id,
+            output_root=args.output_root,
+        )
+        result_path = Path(args.output_root) / run_id / "search_results.json"
+        print(json.dumps({
+            "run_id": run_id,
+            "result_count": len(records),
+            "results_file": str(result_path),
+            "provider_errors": engine.last_errors,
+            "results": [record.to_dict() for record in records],
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"search: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _manifest_items(payload: Any) -> list[dict[str, Any]]:
+    """Accept a top-level list or a mapping containing cases/items."""
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        if "cases" in payload:
+            raw_items = payload["cases"]
+        elif "items" in payload:
+            raw_items = payload["items"]
+        elif "doi" in payload:
+            raw_items = [payload]
+        else:
+            raise ValueError("manifest must be a list or contain a 'cases' or 'items' list")
+    else:
+        raise ValueError("manifest must be a JSON/YAML list or mapping")
+
+    if isinstance(raw_items, dict):
+        raw_items = [
+            ({"doi": key, **value} if isinstance(value, dict) else {"doi": key})
+            for key, value in raw_items.items()
+        ]
+    if not isinstance(raw_items, list):
+        raise ValueError("manifest 'cases'/'items' must be a list or mapping")
+
+    items: list[dict[str, Any]] = []
+    for index, item in enumerate(raw_items):
+        if isinstance(item, str):
+            item = {"doi": item}
+        if not isinstance(item, dict) or not str(item.get("doi", "")).strip():
+            raise ValueError(f"manifest entry {index} must be an object containing a DOI")
+        items.append(item)
+    if not items:
+        raise ValueError("manifest contains no DOI entries")
+    return items
+
+
+def _fetch(args: argparse.Namespace) -> int:
+    try:
+        from find_problem.fetcher import LiteratureFetcher
+        from find_problem.schemas import FetchResult, PaperRecord
+
+        config = _load_config(args.config)
+        output_dir = Path(args.output_dir)
+        fetcher = LiteratureFetcher(config=config)
+        if args.doi:
+            entries = [{"doi": args.doi}]
+        else:
+            manifest_path = Path(args.manifest).expanduser()
+            if not manifest_path.is_file():
+                raise FileNotFoundError(f"manifest not found: {manifest_path}")
+            # YAML is a superset of JSON and permits the same manifest in either format.
+            import yaml
+            manifest_payload = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            entries = _manifest_items(manifest_payload)
+
+        results = []
+        allowed_paper_fields = {
+            "doi", "title", "authors", "journal", "year", "abstract",
+            "urls", "open_access_pdf", "si_urls", "source",
+        }
+        for entry in entries:
+            doi = str(entry["doi"]).strip()
+            paper_data = entry.get("paper") if isinstance(entry.get("paper"), dict) else entry
+            paper_fields = {
+                key: value for key, value in paper_data.items() if key in allowed_paper_fields
+            } if isinstance(paper_data, dict) else {}
+            paper = PaperRecord.from_dict({"doi": doi, **paper_fields}) if len(paper_fields) > 1 else None
+            try:
+                result = fetcher.fetch(
+                    doi, output_dir, paper=paper, include_si=args.include_si,
+                )
+            except Exception as exc:
+                result = FetchResult(
+                    doi=doi,
+                    main_status="ACCESS_FAILED",
+                    error_reason=f"fetch_failed:{type(exc).__name__}",
+                )
+            results.append(result.to_dict())
+
+        succeeded = sum(item["main_status"] == "OK" for item in results)
+        summary = {
+            "result_count": len(results),
+            "success_count": succeeded,
+            "failed_count": len(results) - succeeded,
+            "results": results,
+        }
+        summary_path = output_dir / "fetch_results.json"
+        _write_json(summary_path, summary)
+        summary["results_file"] = str(summary_path)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if succeeded == len(results) else 1
+    except Exception as exc:
+        print(f"fetch: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _extract(args: argparse.Namespace) -> int:
+    try:
+        from find_problem.extractor import LiteratureExtractor
+
+        if not args.pdf and not args.xml:
+            raise ValueError("provide at least one of --pdf or --xml")
+        input_paths = [args.pdf, args.xml, *(args.si_pdf or [])]
+        missing = [str(path) for path in input_paths if path and not Path(path).expanduser().is_file()]
+        if missing:
+            raise FileNotFoundError("input file(s) not found: " + ", ".join(missing))
+
+        output = Path(args.output).expanduser()
+        if output.suffix.lower() == ".json":
+            output_json = output
+        else:
+            output_json = output / f"{_safe_stem(args.doi)}.json"
+        paper = LiteratureExtractor().extract(
+            args.doi,
+            pdf_path=args.pdf,
+            xml_path=args.xml,
+            si_pdf_paths=args.si_pdf,
+            output_json=output_json,
+        )
+        print(json.dumps({
+            "doi": paper.doi,
+            "section_count": len(paper.sections),
+            "figure_table_count": len(paper.figures_tables),
+            "quantitative_claim_count": len(paper.quantitative_claims),
+            "limitation_count": len(paper.stated_limitations),
+            "output_file": str(output_json),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"extract: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _matching_provenance(paper: Any, excerpt: str) -> Any | None:
+    """Return provenance only when the supplied excerpt is present in an extracted source."""
+    normalized = re.sub(r"\s+", " ", excerpt).strip().casefold()
+    if not normalized:
+        return None
+    for collection, text_key in (
+        ("sections", "text"),
+        ("figures_tables", "caption"),
+        ("quantitative_claims", "claim"),
+        ("stated_limitations", "text"),
+    ):
+        for source in getattr(paper, collection, []) or []:
+            source_text = re.sub(
+                r"\s+", " ", str(getattr(source, text_key, "") or "")
+            ).strip().casefold()
+            if normalized in source_text:
+                provenance = getattr(source, "provenance", None)
+                if provenance is not None:
+                    return provenance
+    return None
+
+
+def _audit_markdown(report: dict[str, Any]) -> str:
+    gate = report["provenance_gate"]
+    matrix = report["falsification"]
+    mining = report["anomaly_mining"]
+    lines = [
+        f"# Scientific falsification audit: {report['hypothesis_id']}",
+        "",
+        f"- **Claim:** {report['claim']}",
+        f"- **Target system:** {report['target_system']}",
+        f"- **Provenance gate:** {'PASS' if gate['passed'] else 'FAIL'}",
+        f"- **Checked claims:** {gate['checked_claims']}",
+        f"- **Detected anomalies:** {len(mining['anomalies'])}",
+        f"- **Quantitative benchmarks:** {len(mining['benchmarks'])}",
+        f"- **Cross-paper contradictions:** {len(mining['contradictions'])}",
+        "",
+        "## Adversarial search plan",
+        "",
+    ]
+    for vector in matrix["query_plan"]["attack_vectors"]:
+        lines.extend([f"### {vector['title']}", "", vector["objective"], ""])
+        lines.extend(f"- {query}" for query in vector["queries"])
+        lines.append("")
+    lines.extend(["## Counter-evidence supplied", ""])
+    if report["counter_evidence"]:
+        lines.extend(f"- {item}" for item in report["counter_evidence"])
+    else:
+        lines.append("- None supplied.")
+    lines.extend(["", "## Provenance violations", ""])
+    if gate["violations"]:
+        for violation in gate["violations"]:
+            lines.append(
+                f"- **{violation['code']}** — {violation['message']} "
+                f"(DOI: {violation['doi'] or 'NOT_REPORTED'})"
+            )
+    else:
+        lines.append("- None.")
+    lines.extend([
+        "",
+        "## Decision",
+        "",
+        (
+            "The provenance gate passed for the submitted claim."
+            if gate["passed"]
+            else "The provenance gate failed. Do not promote this claim to a verified dossier."
+        ),
+        "",
+        "The adversarial matrix is a search plan, not evidence that the searches have been completed.",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def _audit(args: argparse.Namespace) -> int:
+    try:
+        from find_problem.anomaly_miner import mine_anomalies
+        from find_problem.falsification_engine import run_falsification_audit
+        from find_problem.provenance_gate import verify_claims
+        from find_problem.schemas import ExtractedPaper
+
+        corpus = []
+        if args.extracted_paper:
+            paper_path = Path(args.extracted_paper).expanduser()
+            if not paper_path.is_file():
+                raise FileNotFoundError(f"extracted paper not found: {paper_path}")
+            paper_data = json.loads(paper_path.read_text(encoding="utf-8"))
+            corpus.append(ExtractedPaper.from_dict(paper_data))
+
+        source_excerpt = args.source_excerpt or args.claim
+        provenance = _matching_provenance(corpus[0], source_excerpt) if corpus else None
+        gate_claim: dict[str, Any] = {"claim": args.claim}
+        if provenance is not None:
+            gate_claim["provenance"] = provenance.to_dict()
+            gate_claim["evidence"] = source_excerpt
+        gate_report = verify_claims([gate_claim], corpus)
+
+        mining = mine_anomalies(corpus)
+        findings = {}
+        if args.evidence:
+            findings["direct_counterexamples"] = {
+                "status": "PENDING",
+                "decision": "PENDING",
+                "evidence": list(args.evidence),
+                "notes": "User-supplied counter-evidence; source inspection is not yet marked complete.",
+            }
+        target_system = args.target_system or "unspecified target system"
+        matrix = run_falsification_audit(
+            args.claim, target_system, findings=findings,
+        )
+        report = {
+            "hypothesis_id": args.hypothesis_id,
+            "claim": args.claim,
+            "target_system": target_system,
+            "counter_evidence": list(args.evidence),
+            "anomaly_mining": mining.to_dict(),
+            "falsification": matrix.to_dict(),
+            "provenance_gate": gate_report.to_dict(),
+        }
+
+        output_dir = Path(args.output_dir).expanduser()
+        stem = _safe_stem(args.hypothesis_id) + "_audit_report"
+        json_path = output_dir / f"{stem}.json"
+        markdown_path = output_dir / f"{stem}.md"
+        _write_json(json_path, report)
+        markdown_path.parent.mkdir(parents=True, exist_ok=True)
+        markdown_path.write_text(_audit_markdown(report), encoding="utf-8")
+        print(json.dumps({
+            "provenance_gate": "PASS" if gate_report.passed else "FAIL",
+            "json_report": str(json_path),
+            "markdown_report": str(markdown_path),
+            "anomaly_count": len(mining.anomalies),
+            "benchmark_count": len(mining.benchmarks),
+        }, ensure_ascii=False, indent=2))
+        return 0 if gate_report.passed else 1
+    except Exception as exc:
+        print(f"audit: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
 
 
 def _doctor(args: argparse.Namespace) -> int:
-    """Check only local runtime prerequisites; no network access is attempted."""
-    if sys.version_info < (3, 10):
-        print("doctor: Python >=3.10 is required", file=sys.stderr)
+    """Inspect local dependencies and configured UCAS session without exposing cookies."""
+    import importlib.util
+
+    config_path = Path(args.config).expanduser() if args.config else Path("config/sources.yaml")
+    config_exists = config_path.is_file()
+    config: dict[str, Any] = {}
+    if args.config and not config_exists:
+        print(f"doctor: config file not found: {config_path}", file=sys.stderr)
         return 1
-    if args.config is not None and not Path(args.config).is_file():
-        print(f"doctor: config file not found: {args.config}", file=sys.stderr)
-        return 1
-    print(f"doctor: OK (Python {sys.version_info.major}.{sys.version_info.minor})")
-    return 0
+    if config_exists:
+        try:
+            config = _load_config(str(config_path))
+        except Exception as exc:
+            print(f"doctor: cannot read config: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+
+    def available(module: str) -> bool:
+        try:
+            return importlib.util.find_spec(module) is not None
+        except (ImportError, ValueError, ModuleNotFoundError):
+            return False
+
+    modules = {
+        "requests": available("requests"),
+        "pypdf": available("pypdf"),
+        "pyyaml": available("yaml"),
+        "pymupdf": available("fitz") or available("pymupdf"),
+        "playwright": available("playwright"),
+    }
+    vpn_cfg = config.get("vpn") if isinstance(config.get("vpn"), dict) else {}
+    try:
+        from find_problem.vpn_session import VpnSession
+
+        vpn = VpnSession(vpn_cfg)
+        cookie_path = vpn.cookie_file
+        heartbeat_path = vpn.heartbeat_status_file
+        if cookie_path is None:
+            vpn_status = "NOT_CONFIGURED"
+        elif not cookie_path.is_file():
+            vpn_status = "COOKIE_FILE_MISSING"
+        else:
+            vpn.ensure_authenticated()
+            vpn_status = vpn.auth_state
+    except Exception as exc:
+        cookie_path = None
+        heartbeat_path = None
+        vpn_status = f"CHECK_FAILED:{type(exc).__name__}"
+
+    required_ok = all(modules[name] for name in ("requests", "pypdf", "pyyaml"))
+    report = {
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "python_supported": sys.version_info >= (3, 10),
+        "modules": modules,
+        "vpn": {
+            "status": vpn_status,
+            "cookie_file": str(cookie_path) if cookie_path is not None else None,
+            "heartbeat_status_file": (
+                str(heartbeat_path) if heartbeat_path is not None else None
+            ),
+        },
+        "paths": {
+            "config": str(config_path) if config_exists or args.config else None,
+            "config_exists": config_exists,
+            "working_directory": str(Path.cwd()),
+        },
+        "environment_paths": {
+            name: os.environ[name]
+            for name in (
+                "FIND_PROBLEM_WEBVPN_COOKIE_FILE",
+                "UCAS_WEBVPN_COOKIE_FILE",
+                "FIND_PROBLEM_VPN_HEARTBEAT_STATUS",
+            )
+            if os.environ.get(name)
+        },
+    }
+    ready = report["python_supported"] and required_ok
+    print("doctor: OK" if ready else "doctor: MISSING_REQUIRED_DEPENDENCY")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if ready else 1
 
 
 def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argparse.ArgumentParser:
-    """Build the CLI; downstream stages inject their handlers by command name.
+    """Build the CLI with working defaults and an injectable handler override seam."""
+    defaults: dict[str, CommandHandler] = {
+        "search": _search,
+        "fetch": _fetch,
+        "extract": _extract,
+        "audit": _audit,
+        "doctor": _doctor,
+    }
+    defaults.update(dict(handlers or {}))
 
-    Agent 2 can provide search, fetch and extract handlers. Agent 3 can
-    provide audit. Injected handlers receive the parsed argparse Namespace and
-    return a process exit code. Omitted handlers fail explicitly as NOT_IMPLEMENTED.
-    """
-    injected = dict(handlers or {})
     parser = argparse.ArgumentParser(
         prog="find-problem",
         description="Discover scientific anomalies and adversarially test candidate explanations.",
@@ -51,32 +458,44 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     search = subparsers.add_parser("search", help="search scholarly sources for anomaly-linked papers")
     search.add_argument("--query", required=True, help="specific anomaly or contradiction to investigate")
     search.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
-    search.add_argument("--limit", type=int, default=20)
-    search.set_defaults(handler=injected.get("search", _not_implemented("search")))
+    search.add_argument("--limit", type=int, default=None)
+    search.add_argument("--year-from", type=int)
+    search.add_argument("--year-to", type=int)
+    search.add_argument("--journal")
+    search.add_argument("--run-id")
+    search.add_argument("--output-root", default="runs")
+    search.set_defaults(handler=defaults["search"])
 
     fetch = subparsers.add_parser("fetch", help="retrieve an article and its supplementary information")
-    fetch.add_argument("--doi", required=True)
+    source = fetch.add_mutually_exclusive_group(required=True)
+    source.add_argument("--doi")
+    source.add_argument("--manifest", help="JSON/YAML file with cases/items containing DOIs")
+    fetch.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
     fetch.add_argument("--output-dir", default="runs/fetched")
     fetch.add_argument("--include-si", action=argparse.BooleanOptionalAction, default=True)
-    fetch.set_defaults(handler=injected.get("fetch", _not_implemented("fetch")))
+    fetch.set_defaults(handler=defaults["fetch"])
 
     extract = subparsers.add_parser("extract", help="extract sections, figures, values, and limitations")
     extract.add_argument("--doi", required=True)
-    extract.add_argument("--pdf", required=True, help="path to the already retrieved main PDF")
+    extract.add_argument("--pdf", help="path to the retrieved main PDF")
+    extract.add_argument("--xml", help="path to a PMC/JATS XML article")
     extract.add_argument("--si-pdf", action="append", default=[], help="SI PDF path; may be repeated")
-    extract.add_argument("--output", default="runs/extracted")
-    extract.set_defaults(handler=injected.get("extract", _not_implemented("extract")))
+    extract.add_argument("--output", default="runs/extracted", help="output directory or JSON file")
+    extract.set_defaults(handler=defaults["extract"])
 
-    audit = subparsers.add_parser("audit", help="run adversarial falsification on a hypothesis")
+    audit = subparsers.add_parser("audit", help="run adversarial falsification and provenance checks")
     audit.add_argument("--hypothesis-id", required=True)
     audit.add_argument("--claim", required=True)
-    audit.add_argument("--evidence", action="append", default=[], help="counter-evidence input; repeatable")
+    audit.add_argument("--target-system")
+    audit.add_argument("--evidence", action="append", default=[], help="counter-evidence; repeatable")
+    audit.add_argument("--source-excerpt", help="verbatim source span supporting the claim")
     audit.add_argument("--extracted-paper", help="optional ExtractedPaper JSON input")
-    audit.set_defaults(handler=injected.get("audit", _not_implemented("audit")))
+    audit.add_argument("--output-dir", default="runs/audits")
+    audit.set_defaults(handler=defaults["audit"])
 
-    doctor = subparsers.add_parser("doctor", help="check local runtime readiness")
-    doctor.add_argument("--config", help="optional source config path to check")
-    doctor.set_defaults(handler=injected.get("doctor", _doctor))
+    doctor = subparsers.add_parser("doctor", help="check local runtime and UCAS WebVPN readiness")
+    doctor.add_argument("--config", help="optional source config YAML path")
+    doctor.set_defaults(handler=defaults["doctor"])
     return parser
 
 
@@ -85,7 +504,7 @@ def main(
     *,
     handlers: Mapping[str, CommandHandler] | None = None,
 ) -> int:
-    """CLI entry point. The handlers mapping is the documented integration point."""
+    """CLI entry point. Supplied handlers override defaults for tests and integrations."""
     parser = build_parser(handlers)
     args = parser.parse_args(argv)
     if args.command in COMMAND_NAMES:
