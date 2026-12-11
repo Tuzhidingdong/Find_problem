@@ -170,6 +170,8 @@ class LiteratureFetcher:
         if paper is not None:
             candidates.extend(_as_urls(paper.open_access_pdf))
             candidates.extend(_as_urls(paper.urls))
+        if identify_publisher(doi) == "pnas":
+            candidates.append(f"https://www.pnas.org/doi/pdf/{doi}")
         email = self.config.get("unpaywall_email") or os.getenv("UNPAYWALL_EMAIL") or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
         if email:
             try:
