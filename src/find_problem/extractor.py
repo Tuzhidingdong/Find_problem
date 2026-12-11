@@ -168,6 +168,9 @@ class LiteratureExtractor:
                     flush_caption()
                 heading = self._heading(clean)
                 if heading:
+                    # A standalone SI PDF's cover label identifies the file, not a body section.
+                    if source_label != "Main Text" and heading == "Supporting Information":
+                        continue
                     current_heading = heading
                     continue
                 if clean.lower().startswith("doi:"):
