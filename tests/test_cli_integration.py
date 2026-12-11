@@ -181,7 +181,7 @@ def test_audit_cli_runs_anomaly_falsification_and_provenance_gate(
     assert report["provenance_gate"]["checked_claims"] == 1
     assert report["anomaly_mining"]["anomalies"]
     assert len(report["falsification"]["query_plan"]["attack_vectors"]) == 4
-    assert "Provenance gate: PASS" in report_md.read_text(encoding="utf-8")
+    assert "**Provenance gate:** PASS" in report_md.read_text(encoding="utf-8")
     assert "PASS" in capsys.readouterr().out
 
 
