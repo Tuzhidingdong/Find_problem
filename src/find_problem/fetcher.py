@@ -70,7 +70,10 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         "sep.ucas.ac.cn", "wengine-auth", "统一身份认证", "session expired",
         "your session has expired", "please log in", "please login", "sign in to access",
         "institutional access required", "purchase this article", "rent this article",
-        "access through your institution", "subscribe to read",
+        "access through your institution", "subscribe to read", "access denied",
+        "purchase access", "you do not have access to this article",
+        "content is only available to subscribers", "available to subscribers only",
+        "sign in to access this content",
     )):
         return False
     if re.search(r"<form\b", lowered) and re.search(
