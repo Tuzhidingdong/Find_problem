@@ -552,6 +552,7 @@ class LiteratureFetcher:
             authenticated = self.vpn.ensure_authenticated()
         except Exception:
             authenticated = False
+        self._webvpn_authenticated = bool(authenticated)
         if not authenticated:
             state = getattr(self.vpn, "auth_state", "ACCESS_FAILED")
             return None, "AUTH_EXPIRED" if state == "AUTH_EXPIRED" else "ACCESS_FAILED", candidates
@@ -620,10 +621,13 @@ class LiteratureFetcher:
         return urls
 
     def _webvpn_download(self, doi: str) -> tuple[bytes | None, str, list[str]]:
-        try:
-            authenticated = self.vpn.ensure_authenticated()
-        except Exception:
-            authenticated = False
+        authenticated = getattr(self, "_webvpn_authenticated", None)
+        if authenticated is None:
+            try:
+                authenticated = self.vpn.ensure_authenticated()
+            except Exception:
+                authenticated = False
+            self._webvpn_authenticated = bool(authenticated)
         if not authenticated:
             auth_state = getattr(self.vpn, "auth_state", "ACCESS_FAILED")
             return None, "AUTH_EXPIRED" if auth_state == "AUTH_EXPIRED" else "ACCESS_FAILED", []
@@ -735,6 +739,7 @@ class LiteratureFetcher:
         self.last_xml_path = None
         self._last_webvpn_si_urls = []
         self._pending_pmc_xml = None
+        self._webvpn_authenticated = None
 
         cached = self._cached_result(clean_doi, target_dir, require_pdf=require_pdf)
         if cached is not None:
