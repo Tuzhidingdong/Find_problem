@@ -56,12 +56,14 @@ class _UrllibSession:
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def get(self, url: str, params: Mapping[str, Any] | None = None,
-            timeout: float = 20, allow_redirects: bool = True, **_: Any) -> _UrllibResponse:
+            timeout: float = 20, allow_redirects: bool = True,
+            headers: Mapping[str, str] | None = None, **_: Any) -> _UrllibResponse:
         del allow_redirects  # urllib follows standard HTTP redirects by default.
         if params:
             query = urllib.parse.urlencode(params, doseq=True)
             url = url + ("&" if "?" in url else "?") + query
-        request = urllib.request.Request(url, headers=dict(self.headers), method="GET")
+        request_headers = {**self.headers, **dict(headers or {})}
+        request = urllib.request.Request(url, headers=request_headers, method="GET")
         try:
             response = self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
