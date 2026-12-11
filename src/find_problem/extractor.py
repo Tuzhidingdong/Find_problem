@@ -14,9 +14,14 @@ from .schemas import (
 
 HEADING_ALIASES = {
     "abstract": "Abstract",
+    "introduction": "Introduction",
     "results": "Results",
     "result": "Results",
+    "results and discussion": "Results and Discussion",
+    "results & discussion": "Results and Discussion",
     "discussion": "Discussion",
+    "associated content": "Associated Content",
+    "supporting information": "Supporting Information",
     "methods": "Methods",
     "materials and methods": "Methods",
     "materials & methods": "Methods",
@@ -31,8 +36,9 @@ HEADING_ALIASES = {
     "conclusion": "Conclusions",
 }
 HEADING_RE = re.compile(
-    r"^\s*(?:(?:\d+(?:\.\d+)*\.?\s+)?)"
-    r"(Abstract|Results?|Discussion|Materials\s+(?:and|&)\s+Methods|Methods|"
+    r"^\s*[■●•▪◆]?\s*(?:(?:\d+(?:\.\d+)*\.?\s+)?)"
+    r"(Abstract|Introduction|Results?\s+(?:and|&)\s+Discussion|Results?|Discussion|"
+    r"Associated\s+Content|Supporting\s+Information|Materials\s+(?:and|&)\s+Methods|Methods|"
     r"Experimental(?:\s+Section)?|Limitations(?:\s+and\s+Outlook)?|Outlook|"
     r"Future\s+(?:Directions|Perspectives)|Conclusions?)\s*$",
     re.I,
@@ -101,6 +107,8 @@ class LiteratureExtractor:
     @staticmethod
     def _classify_heading(heading: str) -> str:
         lowered = heading.casefold()
+        if "result" in lowered and "discussion" in lowered:
+            return "Results and Discussion"
         if "result" in lowered:
             return "Results"
         if "discussion" in lowered:

@@ -101,6 +101,7 @@ class FetchResult:
     si_paths: list[str] = field(default_factory=list)
     method_used: str = NOT_REPORTED
     error_reason: str | None = None
+    main_xml_path: str | None = None
 
     def __post_init__(self) -> None:
         self.main_status = MainFetchStatus(self.main_status)

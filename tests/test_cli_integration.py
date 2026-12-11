@@ -46,8 +46,11 @@ def test_fetch_cli_reads_supported_manifests_and_writes_fetch_result_summary(
         def __init__(self, *, config=None):
             self.config = config
 
-        def fetch(self, doi, output_dir, *, paper=None, include_si=True):
-            calls.append((doi, paper, include_si))
+        def fetch(
+            self, doi, output_dir, *, paper=None, include_si=True,
+            require_pdf=False, oa_only=False, max_vpn_downloads=None,
+        ):
+            calls.append((doi, paper, include_si, require_pdf, oa_only, max_vpn_downloads))
             return FetchResult(
                 doi=doi,
                 main_status="OK",
@@ -65,6 +68,7 @@ def test_fetch_cli_reads_supported_manifests_and_writes_fetch_result_summary(
     assert exit_code == 0
     assert [call[0] for call in calls] == expected_dois
     assert all(call[2] is False for call in calls)
+    assert all(call[3:] == (False, False, None) for call in calls)
     summary_path = output_dir / "fetch_results.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["result_count"] == len(expected_dois)
@@ -143,7 +147,8 @@ def test_extract_cli_accepts_xml_without_a_pdf(tmp_path, capsys):
     payload = json.loads(output_file.read_text(encoding="utf-8"))
     assert payload["doi"] == "10.1000/xml-integration"
     assert any("unexpected transition" in item["text"] for item in payload["sections"])
-    assert str(output_file) in capsys.readouterr().out
+    payload = json.loads(capsys.readouterr().out)
+    assert Path(payload["output_file"]) == output_file
 
 
 def test_audit_cli_runs_anomaly_falsification_and_provenance_gate(

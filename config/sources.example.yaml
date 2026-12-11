@@ -32,6 +32,12 @@ retrieval:
   download_main_pdf: true
   download_supplementary_information: true
   output_dir: runs/fetched
+  # Optional shared cache searched alongside output_dir.
+  # cache_dir: runs/paper_cache
+
+vpn:
+  daily_limit: 10
+  quota_file: runs/vpn_quota.json
   on_access_failure: ACCESS_FAILED
   on_missing_reported_data: NOT_REPORTED
 
