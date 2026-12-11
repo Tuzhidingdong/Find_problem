@@ -172,9 +172,11 @@ class _PublisherHTMLParser(HTMLParser):
             kind = str(self._capture["kind"])
             heading = str(self._capture["heading"])
             if captured:
-                self.blocks.append((kind, captured, heading))
                 if kind == "heading":
-                    self.current_heading = heading
+                    self.current_heading = captured
+                    self.blocks.append((kind, captured, captured))
+                else:
+                    self.blocks.append((kind, captured, heading))
             self._capture = None
         if self._context_stack and self._context_stack[-1][0] == tag:
             _context_tag, previous_heading = self._context_stack.pop()
