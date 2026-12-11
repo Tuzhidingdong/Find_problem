@@ -312,8 +312,8 @@ class LiteratureFetcher:
             for link in re.findall(r"href=[\"']([^\"']*articlepdf[^\"']*)[\"']", response_html, re.I):
                 add(link)
             for pattern in (
-                r"<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']"
-                r"<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']"
+                r"<meta[^>]+name=[\"']citation_pdf_url[\"'][^>]+content=[\"']([^\"']+)[\"']",
+                r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+name=[\"']citation_pdf_url[\"']",
             ):
                 for link in re.findall(pattern, response_html, re.I):
                     add(link)
