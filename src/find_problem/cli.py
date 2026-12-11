@@ -153,6 +153,8 @@ def _fetch(args: argparse.Namespace) -> int:
             try:
                 result = fetcher.fetch(
                     doi, output_dir, paper=paper, include_si=args.include_si,
+                    require_pdf=args.require_pdf, oa_only=args.oa_only,
+                    max_vpn_downloads=args.max_vpn_downloads,
                 )
             except Exception as exc:
                 result = FetchResult(
@@ -387,6 +389,21 @@ def _doctor(args: argparse.Namespace) -> int:
         "playwright": available("playwright"),
     }
     vpn_cfg = config.get("vpn") if isinstance(config.get("vpn"), dict) else {}
+    quota_report: dict[str, Any]
+    try:
+        from find_problem.fetcher import VpnQuotaLedger
+
+        quota_limit = int(vpn_cfg.get("daily_limit", 10))
+        quota_path = vpn_cfg.get("quota_file") or "runs/vpn_quota.json"
+        quota_report = VpnQuotaLedger(quota_path, quota_limit).usage()
+    except Exception as exc:
+        quota_report = {
+            "date": datetime.now(timezone.utc).date().isoformat(),
+            "used": None,
+            "limit": vpn_cfg.get("daily_limit", 10),
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
     try:
         from find_problem.vpn_session import VpnSession
 
@@ -416,6 +433,7 @@ def _doctor(args: argparse.Namespace) -> int:
             "heartbeat_status_file": (
                 str(heartbeat_path) if heartbeat_path is not None else None
             ),
+            "quota": quota_report,
         },
         "paths": {
             "config": str(config_path) if config_exists or args.config else None,
@@ -473,6 +491,12 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     fetch.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
     fetch.add_argument("--output-dir", default="runs/fetched")
     fetch.add_argument("--include-si", action=argparse.BooleanOptionalAction, default=True)
+    fetch.add_argument("--oa-only", action="store_true",
+                       help="use only open-access sources; disable WebVPN and Edge CDP")
+    fetch.add_argument("--require-pdf", action="store_true",
+                       help="require a verified PDF; PMC XML alone is not sufficient")
+    fetch.add_argument("--max-vpn-downloads", type=int, default=None,
+                       help="override the daily WebVPN download-attempt limit")
     fetch.set_defaults(handler=defaults["fetch"])
 
     extract = subparsers.add_parser("extract", help="extract sections, figures, values, and limitations")
@@ -505,6 +529,13 @@ def main(
     handlers: Mapping[str, CommandHandler] | None = None,
 ) -> int:
     """CLI entry point. Supplied handlers override defaults for tests and integrations."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = build_parser(handlers)
     args = parser.parse_args(argv)
     if args.command in COMMAND_NAMES:

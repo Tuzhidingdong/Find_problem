@@ -21,6 +21,19 @@ Use `NOT_REPORTED` when a source was inspected and does not provide a requested 
 Do not convert either status into a guessed value, a negative result, or evidence in favor of a
 hypothesis.
 
+## Quota-Aware Triage Rule (mandatory)
+
+1. Run bibliographic search and screen abstracts plus open-access availability before requesting
+   full-text downloads. The initial retrieval pass MUST use the fetch command with the OA-only flag;
+   this mode disables both UCAS WebVPN and the Edge CDP fallback.
+2. Reuse verified local PDF / PMC XML cache entries before making network requests. A valid PMC
+   full-text XML is sufficient for reading and extraction unless a PDF is explicitly required.
+3. Escalate to WebVPN only for the 3–5 shortlisted decisive papers whose closed-access main text or
+   supplementary information is necessary to verify a conclusion.
+4. Every WebVPN attempt consumes the configured daily quota, including failed authentication or
+   unsuccessful downloads. Never bypass, reset, or silently override the local quota ledger. When
+   the cap is reached, stop and report the quota-exceeded condition.
+
 ## Step 1 — Anomaly-First (mandatory entry gate)
 
 1. Begin with a specific experimental contradiction, unexplained observation, reproducibility
