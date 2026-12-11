@@ -376,15 +376,14 @@ class LiteratureExtractor:
         parser.feed(html)
         parser.close()
 
-        title = ""
-        for kind, text, _heading in parser.blocks:
-            if kind == "title" and text:
-                title = text
-                break
+        title = next(
+            (text for kind, text, _heading in parser.blocks
+             if kind == "heading" and text and not self._heading(text)),
+            "",
+        )
         if not title:
             title = next(
-                (text for kind, text, _heading in parser.blocks
-                 if kind == "heading" and text and not self._heading(text)),
+                (text for kind, text, _heading in parser.blocks if kind == "title" and text),
                 "",
             )
         if title:
