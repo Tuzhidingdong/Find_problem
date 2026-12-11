@@ -172,9 +172,10 @@ class LiteratureExtractor:
             flush_caption()
 
         if title:
+            title_section = "Title" if source_label == "Main Text" else f"{source_label} Title"
             sections.append(PaperSection(
-                "Title", f"{_tag(source_label, 1)} {title}",
-                Provenance(doi, "Title", "NOT_REPORTED"),
+                title_section, f"{_tag(source_label, 1)} {title}",
+                Provenance(doi, title_section, "NOT_REPORTED"),
             ))
         if abstract_chunks:
             sections.append(PaperSection(
