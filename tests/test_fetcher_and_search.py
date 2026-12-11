@@ -181,7 +181,10 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
         raise AssertionError(url)
 
     oa = RoutingSession(handler)
-    vpn_http = QueueSession([FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"})])
+    vpn_http = QueueSession([
+        FakeResponse(status=404, content=b"HTML full text unavailable"),
+        FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"}),
+    ])
     vpn = FakeVPN(vpn_http, events=timeline)
     fetcher = LiteratureFetcher(session=oa, vpn_session=vpn, min_pdf_bytes=100)
     paper = PaperRecord(doi="10.1021/example", open_access_pdf="https://oa.test/article.pdf")
@@ -193,7 +196,8 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
     assert result.main_pdf_path is not None
     assert timeline.index("https://oa.test/article.pdf") < timeline.index("vpn-auth")
     assert vpn.calls == 1
-    assert vpn_http.calls[0][0] == PROXY_BASES["acs"] + "doi/pdf/10.1021/example"
+    assert vpn_http.calls[0][0] == PROXY_BASES["acs"] + "doi/10.1021/example"
+    assert vpn_http.calls[1][0] == PROXY_BASES["acs"] + "doi/pdf/10.1021/example"
 
 
 def test_rsc_doi_fallback_derives_article_pdf_url_for_2026_and_2019():
