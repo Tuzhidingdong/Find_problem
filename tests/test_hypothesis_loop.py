@@ -252,7 +252,7 @@ def test_load_loop_state_accepts_utf8_bom_json(tmp_path):
     problem, _, _, _ = _problem_and_sources()
     path = tmp_path / "bom-state.json"
     state = init_loop(problem, state_path=path)
-    path.write_text("\\ufeff" + json.dumps(state.to_dict()), encoding="utf-8")
+    path.write_text("\ufeff" + json.dumps(state.to_dict()), encoding="utf-8")
     restored = load_loop_state(path)
     assert restored.problem_id == problem.problem_id
 

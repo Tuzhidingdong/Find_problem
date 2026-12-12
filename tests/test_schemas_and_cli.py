@@ -316,5 +316,5 @@ def test_fetch_and_paper_records_ignore_external_metadata_fields():
 
 def test_cli_json_reader_accepts_utf8_bom(tmp_path):
     source = tmp_path / "powershell.json"
-    source.write_bytes(b"\\xef\\xbb\\xbf" + b'{"answer": 42}')
+    source.write_bytes(b"\xef\xbb\xbf" + b'{"answer": 42}')
     assert _read_json_file(source) == {"answer": 42}

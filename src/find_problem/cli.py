@@ -575,7 +575,7 @@ def _extracted_paper_rows(payload: Any, source: str) -> list[dict[str, Any]]:
     """Accept one ExtractedPaper or a collection wrapper from a corpus JSON file."""
     if isinstance(payload, dict) and isinstance(payload.get("doi"), str):
         return [payload]
-    rows = _json_rows(payload, "papers", "results", "recent_extracted_papers", "extracted_papers")
+    rows = _json_rows(payload, "papers", "results", "recent_extracted_papers", "recent_papers", "extracted_papers")
     if rows and all(isinstance(row, dict) for row in rows):
         return rows
     raise ValueError(
