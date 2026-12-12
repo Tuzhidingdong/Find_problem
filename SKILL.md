@@ -194,6 +194,30 @@ If an earlier work already establishes the same essential mechanism or predictio
 candidate `SCOOPED` and cite the prior work. If direct evidence contradicts a required premise,
 mark `FALSIFIED`. Otherwise retain `OPEN` until the evidence supports a defensible verdict.
 
+### Independent Red-Team Separation (Red-Team Separation; mandatory)
+
+- The original review DOI is intake context only. It is **never external evidence** for any of
+  the four adversarial-search vectors, and must not be counted as a searched prior-art,
+  counterexample, or independent corroboration source. Every adversarial evidence DOI must be
+  independent of `OpenProblem.review_doi`; cite and inspect the actual external paper, patent,
+  preprint, thesis, or other primary record.
+- In particular, `direct_counterexamples` and `recent_theoretical_scoops` must contain
+  independently sourced evidence. Re-quoting the review's own gap statement, summary, or
+  reference list without inspecting the cited external work is not a completed attack.
+- Before `loop submit`, perform a separate one-vote review as a skeptical journal referee /
+  red-team reviewer. Focus specifically on **SCOOPED**: search the exact proposed causal
+  mechanism and its essential predictions, including classic characterization methods and
+  established measurement protocols. Ask whether an earlier paper already demonstrated the
+  same mechanism, even if it used different terminology or a neighboring application.
+- If an inspected independent paper or classic method already establishes the same essential
+  mechanism or prediction, the red-team verdict is `SCOOPED` and is an unconditional kill for
+  that attempt. Record the decisive DOI and exact source span, persist the failed direction,
+  and continue the bounded loop with a genuinely different `H_v2`. Do not soften the verdict,
+  relabel the same mechanism, or let positive finalist scores overrule this veto.
+- A `NO_KILL` decision must state what the closest counterexample / prior-art record was and
+  why it did not kill the hypothesis, or provide a non-empty `counter_evidence_checked`
+  record. Generic statements such as "no contradictory evidence found" are insufficient.
+
 ## Step 5 — Three Finalist Gates (all three must pass)
 
 A candidate may be presented as a **finalist** only when all gates below pass independently:

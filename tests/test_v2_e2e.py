@@ -82,6 +82,10 @@ def _fixtures(tmp_path):
             "provenance": [evidence_rows[index]["provenance"]],
             "access_status": "OK",
             "decision": "NO_KILL",
+            "counter_evidence_checked": (
+                "Inspected the closest prior-art record and compared its mechanism, "
+                "conditions, and predictions with this hypothesis."
+            ),
         }
         for index, vector in enumerate(VECTORS)
     }
@@ -269,6 +273,10 @@ def test_loop_submit_verifies_findings_against_multicorpus_inputs(tmp_path, caps
             "provenance": [provenance.to_dict()],
             "access_status": "OK",
             "decision": "NO_KILL",
+            "counter_evidence_checked": (
+                "Inspected the closest prior-art record and compared its mechanism, "
+                "conditions, and predictions with this hypothesis."
+            ),
         }
 
     paper_a = _write(tmp_path / "paper-a.json", papers[0].to_dict())
@@ -300,3 +308,62 @@ def test_loop_submit_verifies_findings_against_multicorpus_inputs(tmp_path, caps
     state_after = json.loads(state_path.read_text(encoding="utf-8"))
     assert state_after["status"] == "SURVIVED"
     assert state_after["finalist_hypothesis_id"] == "H-multicorpus"
+
+
+def test_e2e_loop_submit_rejects_review_doi_as_only_scoop_counterexample_source(tmp_path, capsys):
+    problem, review, latest, gap, hypothesis_paper, findings, scores = _fixtures(tmp_path)
+    gap_report = _write(tmp_path / "gap_report.json", {
+        "mode": "evaluation",
+        "problems": [problem.to_dict()],
+        "results": [gap.to_dict()],
+        "review_paper": review.to_dict(),
+        "recent_papers": [latest.to_dict()],
+        "fetch_results": [],
+    })
+    loops_dir = tmp_path / "runs" / "self-citation" / "loops"
+    assert main([
+        "loop", "init", "--gap-report", str(gap_report),
+        "--output-dir", str(loops_dir), "--max-attempts", "2",
+    ]) == 0
+    loop_state = loops_dir / "OP-e2e.loop.json"
+
+    # The two sensitive vectors cite only the original review DOI. The other vectors
+    # retain independent hypothesis-paper evidence so this isolates the self-citation rule.
+    review_source = review.sections[0].provenance
+    review_excerpt = review.sections[0].text
+    mixed_candidate = ExtractedPaper(
+        doi=hypothesis_paper.doi,
+        sections=[*review.sections, *hypothesis_paper.sections],
+    )
+    candidate_path = _write(tmp_path / "mixed_candidate.json", mixed_candidate.to_dict())
+    findings_payload = json.loads(json.dumps(findings))
+    for vector in ("direct_counterexamples", "recent_theoretical_scoops"):
+        findings_payload[vector]["inspected_records"] = [problem.review_doi]
+        findings_payload[vector]["evidence"] = [{
+            "claim": review_excerpt,
+            "source_excerpt": review_excerpt,
+            "provenance": review_source.to_dict(),
+        }]
+        findings_payload[vector]["provenance"] = [review_source.to_dict()]
+    findings_path = _write(tmp_path / "self_citation_findings.json", {
+        "findings": findings_payload,
+        "physical_precheck": scores["physical_precheck"],
+        "falsifiable_experimental_prediction": scores["falsifiable_experimental_prediction"],
+    })
+    scores_path = _write(tmp_path / "gate_scores.json", scores)
+
+    result = main([
+        "loop", "submit", "--state", str(loop_state),
+        "--hypothesis-id", "H1_v1",
+        "--claim", "Bulk defect-mediated transport controls the degradation pathway.",
+        "--mechanism", "Bulk defect-mediated transport controls the degradation pathway.",
+        "--target-system", "electrode under practical cycling",
+        "--extracted-paper", str(candidate_path),
+        "--findings", str(findings_path),
+        "--gate-scores", str(scores_path),
+    ])
+    assert result == 1
+    capsys.readouterr()
+    state = json.loads(loop_state.read_text(encoding="utf-8"))
+    assert "SELF_CITATION_ONLY_ADVERSARIAL" in state["attempts"][0]["kill_reason"]
+    assert state["status"] == "ITERATING"

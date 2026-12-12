@@ -24,10 +24,59 @@ def _review_year(value: Any) -> int:
     return int(match.group(0))
 
 
+_GAP_QUERY_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "between", "by",
+    "can", "could", "for", "from", "in", "into", "is", "it", "its", "of", "on",
+    "or", "our", "that", "the", "their", "there", "these", "this", "those", "to",
+    "under", "using", "was", "were", "with", "within", "without", "should", "would",
+    "we", "they", "which", "while", "where", "when", "what", "how", "whether",
+    "remains", "remain", "remained", "poorly", "well", "understood", "unknown",
+    "unclear", "clear", "elusive", "question", "problem", "issue",
+    "challenge", "challenges", "review", "future", "work", "study", "studies",
+    "research", "outlook", "perspective", "perspectives", "conclusion", "conclusions",
+    "limitation", "limitations", "key", "major", "significant", "important",
+    "realistic", "practical", "conditions", "condition", "different", "various",
+}
+_GAP_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Z][a-z]?\d*(?:\.\d+)?){2,}(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])[A-Z]{2,}[A-Z0-9-]*(?![A-Za-z0-9])"
+    r"|[A-Za-z][A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)*"
+)
+
+
+def _gap_tokens(text: str) -> list[str]:
+    """Keep chemical formulas, alphanumeric species, acronyms, and technical compounds intact."""
+    return [match.group(0) for match in _GAP_TOKEN_RE.finditer(text or "")]
+
+
+def _core_gap_keywords(statement: str, *, max_terms: int = 8) -> list[str]:
+    """Extract a deterministic 4–8-term query core without quoting the source sentence."""
+    tokens = _gap_tokens(statement)
+    ranked: dict[str, tuple[int, int, str]] = {}
+    for position, token in enumerate(tokens):
+        folded = token.casefold()
+        if folded in _GAP_QUERY_STOPWORDS or (
+            len(folded) < 3 and not any(ch.isdigit() for ch in token)
+        ):
+            continue
+        is_special = (
+            any(ch.isdigit() for ch in token) or token.isupper()
+            or "-" in token or "/" in token
+        )
+        score = 5 if is_special else 2 if len(token) >= 7 else 1
+        old = ranked.get(folded)
+        if old is None:
+            ranked[folded] = (score, position, token)
+        else:
+            ranked[folded] = (old[0] + 1, old[1], old[2])
+    selected = sorted(ranked.items(), key=lambda item: (-item[1][0], item[1][1]))[:max_terms]
+    return [value[2] for _, value in sorted(selected, key=lambda item: item[1][1])]
+
+
 def build_gap_verification_queries(
     problem: OpenProblem, *, current_year: int
 ) -> list[str]:
-    """Build query variants for the inclusive publication window review_year..current_year."""
+    """Build three deterministic, field-aware Boolean searches for post-review literature."""
     if isinstance(current_year, bool) or not isinstance(current_year, int):
         raise TypeError("current_year must be an integer")
     review_year = _review_year(problem.review_year)
@@ -36,12 +85,34 @@ def build_gap_verification_queries(
     statement = " ".join(problem.statement.split()).strip().strip('"')
     if not statement:
         raise ValueError("problem.statement must not be empty")
-    # after: is inclusive of the following year in common scholarly search syntax.
+    keywords = _core_gap_keywords(statement)
+    if len(keywords) < 4:
+        extra = [
+            token for token in _core_gap_keywords(
+                statement + " " + str(problem.field_context or ""), max_terms=8
+            ) if token.casefold() not in {item.casefold() for item in keywords}
+        ]
+        keywords.extend(extra[:8 - len(keywords)])
+    if not keywords:
+        raise ValueError("problem.statement must contain searchable scientific keywords")
+    core_clause = " AND ".join(f'"{term}"' for term in keywords[:8])
+
+    context = " ".join(str(problem.field_context or "").split()).strip().strip('"')
+    context_terms = [
+        token for token in _gap_tokens(context)
+        if token.casefold() not in _GAP_QUERY_STOPWORDS
+    ][:4]
+    if not context_terms:
+        context_terms = keywords[-min(3, len(keywords)):]
+    topic_clause = " OR ".join(f'"{term}"' for term in context_terms)
+    field_constraint = f' AND "{context}"' if context else ""
+
+    # after: is inclusive of the year immediately following review publication.
     after_year = max(1800, review_year - 1)
     return [
-        f'"{statement}" after:{after_year}',
-        f'"{statement}" (solution OR resolved OR overcome OR demonstrated) after:{after_year}',
-        f'"{statement}" (mechanism OR method OR model OR scale-up) after:{after_year}',
+        f"{core_clause} AND (mechanism OR kinetics OR DFT OR calculation) after:{after_year}",
+        f"{core_clause} AND (resolved OR demonstrated OR selectivity OR pathway) after:{after_year}",
+        f"{core_clause} AND ({topic_clause}){field_constraint} after:{after_year}",
     ]
 
 

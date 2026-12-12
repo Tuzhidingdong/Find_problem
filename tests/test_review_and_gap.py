@@ -136,7 +136,11 @@ def test_gap_queries_cover_inclusive_post_review_window():
     queries = build_gap_verification_queries(sample_problem(), current_year=2026)
     assert len(queries) == 3
     assert all("after:2021" in query for query in queries)
-    assert any("solution" in query for query in queries)
+    assert any("mechanism" in query and "kinetics" in query for query in queries)
+    assert any("resolved" in query and "selectivity" in query for query in queries)
+    assert all(f'"{sample_problem().statement}"' not in query for query in queries)
+    assert any('"degradation"' in query and '"cycling"' in query for query in queries)
+    assert any('"Outlook"' in query for query in queries)
 
 
 def test_gap_resolution_solved_requires_verbatim_quote_and_full_provenance():
@@ -230,6 +234,10 @@ def test_review_gap_cli_arguments_are_available():
     assert parser.parse_args([
         "mine-reviews", "--extracted-paper", "paper.json", "--review-year", "2024"
     ]).review_year == 2024
+    assert parser.parse_args([
+        "mine-reviews", "--extracted-paper", "paper.json",
+        "--emit-llm-prompt", "prompt.txt",
+    ]).emit_llm_prompt == "prompt.txt"
     assert parser.parse_args(["verify-gaps", "--problems", "problems.json"]).problems == "problems.json"
 
 
@@ -318,3 +326,59 @@ def test_gap_resolution_does_not_accept_case_changed_excerpt_as_verbatim():
         }],
     })
     assert result.status is ResolutionStatus.UNRESOLVED
+
+
+def test_review_mining_captures_expanded_disagreement_and_barrier_signals():
+    review_doi = "10.1000/review-signals"
+    sentences = [
+        "The mechanism remains controversial for long-duration electrochemical cycling under realistic conditions.",
+        "The catalytic pathway remains debated across different operando measurements and environments.",
+        "The origin of degradation remains elusive under realistic cycling conditions.",
+        "An ambiguity in active-site assignment complicates interpretation of operando spectra.",
+        "The active phase assignment remains ambiguous across multiple spectroscopic methods.",
+        "A discrepancy between measured kinetics and calculations persists under operating conditions.",
+        "Contradictory reports prevent consensus about the dominant catalytic pathway.",
+        "It is difficult to distinguish active intermediates under working conditions.",
+        "The impurity effect hinders reliable comparison across catalyst studies.",
+        "A critical barrier is the unstable operando reference during cycling.",
+        "A key challenge is assigning the active site during turnover.",
+        "There is an urgent need for reliable operando benchmarks during cycling.",
+        "The role of surface reconstruction is far from clear under bias.",
+        "The mechanism is still debated under realistic electrochemical environments.",
+    ]
+    paper = ExtractedPaper(
+        doi=review_doi,
+        sections=[PaperSection(
+            "Challenges", " ".join(sentences), provenance(review_doi, "Challenges")
+        )],
+    )
+    mined = extract_open_problems_from_review(paper, review_year=2025)
+    assert len(mined) == len(sentences)
+    assert {item.source_excerpt for item in mined} == set(sentences)
+
+
+def test_mine_reviews_cli_can_export_constrained_llm_prompt(tmp_path, capsys):
+    import json
+    from find_problem.cli import main
+
+    doi = "10.1000/prompt-export"
+    quote = "A reproducible operando benchmark remains a major challenge during cycling."
+    paper = ExtractedPaper(
+        doi=doi,
+        sections=[PaperSection("Outlook", quote, provenance(doi, "Outlook", "Figure 1"))],
+    )
+    source = tmp_path / "extracted.json"
+    source.write_text(json.dumps(paper.to_dict()), encoding="utf-8")
+    output = tmp_path / "open_problems.json"
+    prompt_path = tmp_path / "agent" / "review_mining_prompt.txt"
+
+    assert main([
+        "mine-reviews", "--extracted-paper", str(source),
+        "--review-year", "2025", "--output", str(output),
+        "--emit-llm-prompt", str(prompt_path),
+    ]) == 0
+    prompt = prompt_path.read_text(encoding="utf-8")
+    assert quote in prompt
+    assert "HARD QUOTATION / PROVENANCE RULES" in prompt
+    assert "provenance.doi, provenance.section, and provenance.figure_table unchanged" in prompt
+    assert "llm_prompt_file" in capsys.readouterr().out

@@ -517,11 +517,76 @@ def verify_open_problem(
     )
 
 
+def _finding_dois(row: Mapping[str, Any]) -> set[str]:
+    """Collect DOI values bound to actual evidence items, never orphan provenance rows."""
+    evidence_items = row.get("evidence", [])
+    if isinstance(evidence_items, (str, Mapping)):
+        evidence_items = [evidence_items]
+    provenance_items = row.get("provenance", [])
+    if isinstance(provenance_items, Mapping):
+        provenance_items = [provenance_items]
+    if not isinstance(evidence_items, list):
+        return set()
+    if not isinstance(provenance_items, list):
+        provenance_items = []
+
+    dois: set[str] = set()
+    for index, item in enumerate(evidence_items):
+        if not isinstance(item, Mapping):
+            continue
+        doi = _norm_doi(item.get("doi"))
+        if doi:
+            dois.add(doi)
+        provenance = item.get("provenance")
+        if not isinstance(provenance, Mapping):
+            provenance = (
+                provenance_items[index] if index < len(provenance_items)
+                else provenance_items[0] if len(provenance_items) == 1
+                else None
+            )
+        if isinstance(provenance, Mapping):
+            doi = _norm_doi(provenance.get("doi"))
+            if doi:
+                dois.add(doi)
+    return dois
+
+
+def _has_counter_evidence_check(row: Mapping[str, Any]) -> bool:
+    """Accept an explicit check or a clearly reasoned nearest-prior-art explanation."""
+    checked = row.get("counter_evidence_checked")
+    if isinstance(checked, str):
+        if checked.strip() and _norm_text(checked) not in {
+            "none", "n/a", "na", "not applicable", "not checked"
+        }:
+            return True
+    elif isinstance(checked, (list, tuple)):
+        if any(str(item or "").strip() for item in checked):
+            return True
+    elif isinstance(checked, Mapping):
+        if any(str(value or "").strip() for value in checked.values()):
+            return True
+
+    findings_text = _norm_text(row.get("findings", ""))
+    identifies_nearest = bool(re.search(
+        r"\b(closest|nearest|most relevant)\b", findings_text
+    )) and bool(re.search(
+        r"\b(counterexample|prior art|precedent|prior work|previous study|earlier paper)\b",
+        findings_text,
+    ))
+    explains_why_not_kill = bool(re.search(
+        r"\b(does not|do not|doesn't|fails to|cannot|insufficient|different scope|"
+        r"lacks|not reproduce|not explain|not falsify|not contradict)\b",
+        findings_text,
+    ))
+    return identifies_nearest and explains_why_not_kill
+
+
 def verify_hypothesis_evidence(
     findings: Mapping[str, Any],
     corpus: Iterable[ExtractedPaper | Mapping[str, Any] | Any],
     *,
     fetch_results: Iterable[FetchResult | Mapping[str, Any]] | Mapping[str, Any] | None = None,
+    review_doi: str | None = None,
 ) -> GateReport:
     """Verify every literature-backed adversarial finding against exact local source spans.
 
@@ -531,6 +596,7 @@ def verify_hypothesis_evidence(
     """
     violations: list[GateViolation] = []
     claims: list[dict[str, Any]] = []
+    independent_adversarial_dois: set[str] = set()
     if not isinstance(findings, Mapping):
         return GateReport(False, [GateViolation(
             "INVALID_FINDINGS", "Falsification findings must be a mapping keyed by attack vector."
@@ -561,6 +627,17 @@ def verify_hypothesis_evidence(
             violations.append(GateViolation(
                 "FINDING_ACCESS_NOT_VERIFIED", f"Attack vector {vector} has no confirmed accessible source."
             ))
+        if str(row.get("decision", "")).upper() == "NO_KILL" and not _has_counter_evidence_check(row):
+            violations.append(GateViolation(
+                "NO_KILL_WITHOUT_COUNTER_EVIDENCE",
+                f"Attack vector {vector} is marked NO_KILL without a non-empty counter_evidence_checked "
+                "record or an explicit closest-counterexample/prior-art explanation in findings."
+            ))
+        if vector in {"direct_counterexamples", "recent_theoretical_scoops"} and review_doi:
+            independent_adversarial_dois.update(
+                doi for doi in _finding_dois(row) if doi != _norm_doi(review_doi)
+            )
+
         evidence_items = row.get("evidence", [])
         if isinstance(evidence_items, (str, Mapping)):
             evidence_items = [evidence_items]
@@ -604,6 +681,14 @@ def verify_hypothesis_evidence(
                 "evidence": excerpt,
                 "provenance": dict(provenance),
             })
+
+    if review_doi and not independent_adversarial_dois:
+        violations.append(GateViolation(
+            "SELF_CITATION_ONLY_ADVERSARIAL",
+            "The direct_counterexamples and recent_theoretical_scoops vectors cite no DOI independent "
+            "of the original review; the review itself cannot serve as external adversarial evidence.",
+            doi=_norm_doi(review_doi),
+        ))
 
     claim_report = verify_claims(claims, corpus, fetch_results=fetch_results) if claims else GateReport(
         False, [GateViolation("NO_VERIFIABLE_HYPOTHESIS_EVIDENCE", "No complete source-backed finding could be verified.")]
