@@ -78,6 +78,32 @@ def test_blind_spot_forces_anti_scoop_cap_and_hold():
     assert card.recommendation == "HOLD"
 
 
+def test_missing_blind_spot_field_is_not_treated_as_a_clean_audit():
+    incomplete_scoop = {"total_candidates_screened": 42}
+    card = score_topic(
+        _scores(),
+        scoop_audit=incomplete_scoop,
+        physical_precheck=_good_precheck(),
+        gate_results=_good_gates(),
+    )
+    anti_scoop = next(item for item in card.dimensions if item.name == "Anti-Scoop Confidence")
+    assert anti_scoop.capped_score == 2
+    assert "missing or invalid" in (anti_scoop.cap_reason or "")
+    assert card.recommendation == "HOLD"
+
+
+def test_empty_physical_precheck_is_capped_as_missing_parameters():
+    card = score_topic(
+        _scores(),
+        scoop_audit=_good_scoop(),
+        physical_precheck={"passed": True, "parameters": {}},
+        gate_results=_good_gates(),
+    )
+    mechanism = next(item for item in card.dimensions if item.name == "Mechanistic Rigor")
+    assert mechanism.capped_score == 2
+    assert "no reported parameter details" in (mechanism.cap_reason or "")
+
+
 def test_missing_physics_and_low_gate_c_force_objective_caps():
     card = score_topic(
         _scores(),

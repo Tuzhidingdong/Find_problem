@@ -73,6 +73,24 @@ def _contains_not_reported(value: Any, path: str = "physical_precheck") -> list[
     return missing
 
 
+def _has_physical_detail(value: Any) -> bool:
+    """Return True only when at least one substantive pre-check parameter is reported."""
+    if isinstance(value, Mapping):
+        ignored = {"passed", "summary", "reason", "status"}
+        return any(
+            _has_physical_detail(child)
+            for key, child in value.items()
+            if str(key).casefold() not in ignored
+        )
+    if isinstance(value, (list, tuple)):
+        return any(_has_physical_detail(child) for child in value)
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and value.strip().upper() != "NOT_REPORTED"
+    return True
+
+
 def _gate_c_score(gate_results: list[dict]) -> int | float | None:
     for gate in gate_results or []:
         if not isinstance(gate, Mapping):
@@ -164,11 +182,13 @@ def score_topic(
                     scoop_reasons.append(
                         f"only {screened} candidates screened (minimum 30 required)"
                     )
-                blind_spots = scoop_audit.get("blind_spot_dois", [])
-                if not isinstance(blind_spots, list) or blind_spots:
+                blind_spots = scoop_audit.get("blind_spot_dois")
+                if not isinstance(blind_spots, list):
+                    scoop_reasons.append("blind_spot_dois is missing or invalid")
+                elif blind_spots:
                     scoop_reasons.append(
                         "Top-K competitor full-text blind spots remain: "
-                        + (", ".join(map(str, blind_spots)) if isinstance(blind_spots, list) else "invalid blind_spot_dois")
+                        + ", ".join(map(str, blind_spots))
                     )
             if scoop_reasons:
                 reason = "Anti-Scoop Confidence capped at 2: " + "; ".join(scoop_reasons) + "."
@@ -182,6 +202,8 @@ def score_topic(
                 if not isinstance(physical_precheck, dict)
                 else _contains_not_reported(physical_precheck)
             )
+            if isinstance(physical_precheck, dict) and not _has_physical_detail(physical_precheck):
+                missing_paths.append("physical_precheck contains no reported parameter details")
             if missing_paths:
                 reason = (
                     "Mechanistic Rigor capped at 2: critical physical pre-check parameters "
