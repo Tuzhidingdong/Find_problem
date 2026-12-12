@@ -44,6 +44,8 @@ def normalize_doi(value: Any) -> str:
     doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.I)
     doi = doi.split("#", 1)[0].split("?", 1)[0].strip()
     doi = doi.strip(" \t\r\n<>[](){}.,;")
+    if doi.casefold() == NOT_REPORTED.casefold():
+        return ""
     return doi.lower()
 
 
@@ -329,9 +331,17 @@ class SearchEngine:
 
     def _arxiv(self, query: str, limit: int) -> list[PaperRecord]:
         """Query the arXiv Atom API and preserve the preprint identity."""
+        stop_words = {"and", "or", "the", "for", "with", "from", "via", "using", "based", "all"}
+        terms = list(dict.fromkeys(
+            token for token in re.findall(r"[A-Za-z0-9]+", query)
+            if len(token) > 2 and not token.isdigit() and token.casefold() not in stop_words
+        ))[:12]
+        if not terms:
+            raise ValueError("arXiv query contains no searchable terms")
+        arxiv_query = " OR ".join(f"all:{term}" for term in terms)
         response = self.session.get(
             ARXIV_API_URL,
-            params={"search_query": f"all:{query}", "start": 0, "max_results": min(limit, 100)},
+            params={"search_query": arxiv_query, "start": 0, "max_results": min(limit, 100)},
             headers={"User-Agent": "find-problem/0.1 (scholarly discovery)"},
             timeout=self.timeout,
         )
