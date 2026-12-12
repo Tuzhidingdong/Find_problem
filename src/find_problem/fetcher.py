@@ -320,7 +320,8 @@ def deproxy_webvpn_url(url: str, proxy_bases: Mapping[str, str] | None = None) -
             continue
         if value.lower().startswith(base.lower()):
             tail = value[len(base):].lstrip("/")
-            tail = re.sub(r"^(?:https?)/", "", tail, flags=re.I)
+            tail = re.sub(r"^https?://", "", tail, flags=re.I)
+            tail = re.sub(r"^https?/", "", tail, flags=re.I)
             if re.match(
                 r"^(?:pubs\.acs\.org|link\.springer\.com|static-content\.springer\.com|"
                 r"onlinelibrary\.wiley\.com|www\.nature\.com|pubs\.rsc\.org|rsc\.org|"
@@ -333,7 +334,7 @@ def deproxy_webvpn_url(url: str, proxy_bases: Mapping[str, str] | None = None) -
                 return "https://" + host + "/" + tail
     if re.search(r"(^|//)libywn\.ucas\.ac\.cn/", value, re.I):
         match = re.search(
-            r"/(?:https|http)/[^/]+/(?:https?/)?"
+            r"/(?:https|http)/[^/]+/(?:https?://|https?/)?"
             r"((?:pubs\.acs\.org|link\.springer\.com|static-content\.springer\.com|"
             r"onlinelibrary\.wiley\.com|www\.nature\.com|pubs\.rsc\.org|rsc\.org|"
             r"www\.sciencedirect\.com|[a-z0-9.-]*sciencedirect\.com|www\.science\.org)/.*)$",
@@ -362,7 +363,7 @@ def _webvpn_si_candidates(
         "wiley": {"onlinelibrary.wiley.com"},
         "nature": {"www.nature.com"},
         "rsc": {"pubs.rsc.org", "rsc.org"},
-        "elsevier": {"www.sciencedirect.com", "www.sciencedirect.com"},
+        "elsevier": {"www.sciencedirect.com", "sciencedirect.com"},
         "science": {"www.science.org"},
     }
     for publisher, hosts in publisher_hosts.items():
@@ -980,7 +981,7 @@ class LiteratureFetcher:
                 article_html, html_state, html_candidates = None, "ACCESS_FAILED", []
             vpn_state = html_state
             method = "Tier2_WebVPN_HTML" if article_html is not None else ""
-            if (article_html is None and cdp_html) or save_figures:
+            if cdp_html or save_figures:
                 html_candidates = list(dict.fromkeys(
                     html_candidates + self._build_publisher_html_candidates(clean_doi)
                     + [f"https://doi.org/{clean_doi}"]
