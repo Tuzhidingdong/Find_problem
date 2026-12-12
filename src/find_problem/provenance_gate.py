@@ -311,3 +311,307 @@ def verify_dossier(
 # Friendly aliases for pipeline integrations.
 run_provenance_gate = verify_dossier
 check_provenance = verify_claims
+
+
+def _merge_gate_reports(reports: Sequence[GateReport]) -> GateReport:
+    violations = [violation for report in reports for violation in report.violations]
+    dois = sorted({doi for report in reports for doi in report.corpus_dois})
+    return GateReport(
+        passed=not violations,
+        violations=violations,
+        checked_claims=sum(report.checked_claims for report in reports),
+        corpus_dois=dois,
+    )
+
+
+def verify_open_problem(
+    problem: Any,
+    gap_result: Any,
+    review_paper: Any,
+    recent_papers: Iterable[Any],
+    fetch_results: Iterable[FetchResult | Mapping[str, Any]] | Mapping[str, Any] | None = None,
+) -> GateReport:
+    """Fail closed unless an UNRESOLVED problem and its review/latest-literature basis are real.
+
+    The original review excerpt must occur verbatim (whitespace-normalized only) at the
+    exact DOI/section/figure coordinates. Every DOI recorded as checked by the gap verifier
+    must resolve to a locally extracted, inspectable post-review paper. A query plan alone,
+    a BLOCKED_ACCESS outcome, or a fabricated DOI is never sufficient to open a loop.
+    """
+    from find_problem.schemas import GapCheckResult, OpenProblem, ResolutionStatus
+
+    violations: list[GateViolation] = []
+    if isinstance(problem, Mapping):
+        try:
+            problem = OpenProblem.from_dict(dict(problem))
+        except (KeyError, TypeError, ValueError) as exc:
+            return GateReport(False, [GateViolation(
+                "INVALID_OPEN_PROBLEM", f"OpenProblem cannot be parsed: {exc}"
+            )])
+    if not isinstance(problem, OpenProblem):
+        return GateReport(False, [GateViolation(
+            "INVALID_OPEN_PROBLEM", "A typed OpenProblem is required."
+        )])
+
+    if isinstance(gap_result, Mapping):
+        try:
+            gap_result = GapCheckResult.from_dict(dict(gap_result))
+        except (KeyError, TypeError, ValueError) as exc:
+            return GateReport(False, [GateViolation(
+                "INVALID_GAP_CHECK", f"GapCheckResult cannot be parsed: {exc}",
+                claim=problem.statement, doi=problem.review_doi,
+            )])
+    if not isinstance(gap_result, GapCheckResult):
+        return GateReport(False, [GateViolation(
+            "MISSING_GAP_CHECK", "A typed, persisted GapCheckResult is required.",
+            claim=problem.statement, doi=problem.review_doi,
+        )])
+
+    if gap_result.problem_id != problem.problem_id:
+        violations.append(GateViolation(
+            "PROBLEM_ID_MISMATCH", "GapCheckResult does not refer to this OpenProblem.",
+            problem.statement, problem.review_doi,
+        ))
+    if gap_result.status is not ResolutionStatus.UNRESOLVED:
+        violations.append(GateViolation(
+            "PROBLEM_NOT_UNRESOLVED",
+            f"Only UNRESOLVED problems may enter hypothesis iteration (got {gap_result.status.value}).",
+            problem.statement, problem.review_doi,
+        ))
+
+    year_match = re.search(r"\b(?:19|20|21)\d{2}\b", gap_result.search_window)
+    try:
+        review_year = int(re.search(r"\b(?:19|20|21)\d{2}\b", str(problem.review_year)).group(0))
+    except (AttributeError, TypeError, ValueError):
+        review_year = None
+    if not year_match or review_year is None or int(year_match.group(0)) > review_year:
+        violations.append(GateViolation(
+            "INVALID_GAP_SEARCH_WINDOW",
+            "The latest-literature search window must start no later than the review publication year.",
+            problem.statement, problem.review_doi,
+        ))
+
+    if not _norm_doi(problem.provenance.doi) or (
+        _norm_doi(problem.provenance.doi) != _norm_doi(problem.review_doi)
+    ):
+        violations.append(GateViolation(
+            "REVIEW_DOI_MISMATCH", "OpenProblem review DOI and its provenance DOI do not match.",
+            problem.statement, problem.review_doi,
+        ))
+
+    if isinstance(review_paper, Mapping):
+        try:
+            review_paper = ExtractedPaper.from_dict(dict(review_paper))
+        except (KeyError, TypeError, ValueError) as exc:
+            review_paper = None
+            violations.append(GateViolation(
+                "INVALID_REVIEW_PAPER", f"Review source artifact cannot be parsed: {exc}",
+                problem.statement, problem.review_doi,
+            ))
+    if review_paper is None:
+        violations.append(GateViolation(
+            "MISSING_REVIEW_SOURCE", "Original extracted review paper is required to verify the problem.",
+            problem.statement, problem.review_doi,
+        ))
+    else:
+        review_doi = _norm_doi(_get(review_paper, "doi", default=""))
+        if review_doi != _norm_doi(problem.review_doi):
+            violations.append(GateViolation(
+                "REVIEW_PAPER_DOI_MISMATCH", "Embedded review paper DOI does not match OpenProblem.review_doi.",
+                problem.statement, problem.review_doi,
+            ))
+        quote = _norm_text(problem.source_excerpt)
+        target_coordinate = (
+            _norm_doi(problem.provenance.doi),
+            str(problem.provenance.section).strip(),
+            str(problem.provenance.figure_table).strip(),
+        )
+        exact_match = any(
+            coordinate == target_coordinate and quote and quote in _norm_text(source_text)
+            for coordinate, _, source_text in _source_texts(review_paper)
+        )
+        if not exact_match:
+            violations.append(GateViolation(
+                "REVIEW_EXCERPT_NOT_VERIFIED",
+                "OpenProblem.source_excerpt is not a verbatim span at its declared review DOI/section/figure coordinates.",
+                problem.statement, problem.review_doi, problem.provenance.section,
+            ))
+
+    papers: list[Any] = []
+    for paper in recent_papers or []:
+        if isinstance(paper, Mapping):
+            try:
+                paper = ExtractedPaper.from_dict(dict(paper))
+            except (KeyError, TypeError, ValueError):
+                continue
+        papers.append(paper)
+    paper_index = {
+        _norm_doi(_get(paper, "doi", default="")): paper
+        for paper in papers if _norm_doi(_get(paper, "doi", default=""))
+    }
+    checked = {_norm_doi(doi) for doi in gap_result.checked_dois if _norm_doi(doi)}
+    if not checked:
+        violations.append(GateViolation(
+            "NO_LATEST_LITERATURE_CHECKED",
+            "GapCheckResult has no checked DOI records; an empty search cannot establish an unresolved gap.",
+            problem.statement,
+        ))
+    for doi in sorted(checked):
+        paper = paper_index.get(doi)
+        if paper is None:
+            violations.append(GateViolation(
+                "CHECKED_DOI_NOT_IN_CORPUS",
+                "A DOI listed as checked is absent from the persisted extracted-paper corpus.",
+                problem.statement, doi,
+            ))
+            continue
+        sources = _source_texts(paper)
+        if not any(text.strip() for _, _, text in sources):
+            violations.append(GateViolation(
+                "LATEST_SOURCE_NOT_INSPECTABLE",
+                "The checked latest-literature record contains no inspectable extracted text.",
+                problem.statement, doi,
+            ))
+
+    if gap_result.provenance:
+        # UNRESOLVED results should not contain source records that the verifier treats as a
+        # positive solution; retaining such records would make the status internally unclear.
+        for source in gap_result.provenance:
+            source_doi = _norm_doi(source.doi)
+            if source_doi not in checked:
+                violations.append(GateViolation(
+                    "GAP_PROVENANCE_DOI_NOT_CHECKED",
+                    "GapCheckResult provenance includes a DOI not listed among checked papers.",
+                    problem.statement, source.doi,
+                ))
+                continue
+            source_paper = paper_index.get(source_doi)
+            source_coordinate = (
+                source_doi, str(source.section).strip(), str(source.figure_table).strip()
+            )
+            if source_paper is None or not any(
+                coordinate == source_coordinate
+                for coordinate, _, _ in _source_texts(source_paper)
+            ):
+                violations.append(GateViolation(
+                    "GAP_PROVENANCE_COORDINATE_NOT_VERIFIED",
+                    "GapCheckResult latest-literature DOI/section/figure coordinates are absent from the extracted corpus.",
+                    problem.statement, source.doi, source.section,
+                ))
+
+    fetch_map = _fetch_index(fetch_results)
+    for doi in sorted(checked):
+        status = fetch_map.get(doi, {}).get("main_status", "OK")
+        if status in {"ACCESS_FAILED", "AUTH_EXPIRED"} and doi not in paper_index:
+            violations.append(GateViolation(
+                "LATEST_FULLTEXT_ACCESS_FAILED",
+                f"Checked post-review paper full text is {status}; it cannot support an UNRESOLVED finding.",
+                problem.statement, doi,
+            ))
+
+    return GateReport(
+        passed=not violations,
+        violations=violations,
+        checked_claims=1,
+        corpus_dois=sorted(set(paper_index) | ({_norm_doi(problem.review_doi)} if review_paper else set())),
+    )
+
+
+def verify_hypothesis_evidence(
+    findings: Mapping[str, Any],
+    corpus: Iterable[ExtractedPaper | Mapping[str, Any] | Any],
+    *,
+    fetch_results: Iterable[FetchResult | Mapping[str, Any]] | Mapping[str, Any] | None = None,
+) -> GateReport:
+    """Verify every literature-backed adversarial finding against exact local source spans.
+
+    Every one of the four vectors must be reviewed and supply at least one evidence item
+    and a complete DOI/section/figure-table provenance record. A planned query or free-text
+    assertion is not accepted as inspected evidence.
+    """
+    violations: list[GateViolation] = []
+    claims: list[dict[str, Any]] = []
+    if not isinstance(findings, Mapping):
+        return GateReport(False, [GateViolation(
+            "INVALID_FINDINGS", "Falsification findings must be a mapping keyed by attack vector."
+        )])
+
+    for vector in (
+        "direct_counterexamples",
+        "blank_controls_and_extreme_limits",
+        "adjacent_field_prior_art",
+        "recent_theoretical_scoops",
+    ):
+        row = findings.get(vector)
+        if not isinstance(row, Mapping):
+            violations.append(GateViolation(
+                "FINDING_NOT_REVIEWED", f"Attack vector {vector} has no structured finding."
+            ))
+            continue
+        if str(row.get("status", "")).upper() not in {"REVIEWED", "COMPLETED"}:
+            violations.append(GateViolation(
+                "FINDING_NOT_REVIEWED", f"Attack vector {vector} is not marked REVIEWED/COMPLETED."
+            ))
+        if not row.get("search_date") or not row.get("sources") or not row.get("inspected_records"):
+            violations.append(GateViolation(
+                "INCOMPLETE_SEARCH_RECORD",
+                f"Attack vector {vector} lacks search date, sources, or inspected records."
+            ))
+        if str(row.get("access_status", "")).upper() not in {"OK", "ACCESSIBLE"}:
+            violations.append(GateViolation(
+                "FINDING_ACCESS_NOT_VERIFIED", f"Attack vector {vector} has no confirmed accessible source."
+            ))
+        evidence_items = row.get("evidence", [])
+        if isinstance(evidence_items, (str, Mapping)):
+            evidence_items = [evidence_items]
+        provenance_items = row.get("provenance", [])
+        if isinstance(provenance_items, Mapping):
+            provenance_items = [provenance_items]
+        if not isinstance(evidence_items, list) or not evidence_items:
+            violations.append(GateViolation(
+                "FINDING_EVIDENCE_MISSING", f"Attack vector {vector} has no source evidence."
+            ))
+            continue
+        if not isinstance(provenance_items, list) or not provenance_items:
+            violations.append(GateViolation(
+                "FINDING_PROVENANCE_MISSING", f"Attack vector {vector} has no DOI/coordinate provenance."
+            ))
+            continue
+        for index, evidence_item in enumerate(evidence_items):
+            evidence = evidence_item if isinstance(evidence_item, Mapping) else {
+                "claim": str(evidence_item), "source_excerpt": str(evidence_item)
+            }
+            provenance = evidence.get("provenance")
+            if provenance is None:
+                provenance = provenance_items[index] if index < len(provenance_items) else (
+                    provenance_items[0] if len(provenance_items) == 1 else None
+                )
+            if not isinstance(provenance, Mapping):
+                violations.append(GateViolation(
+                    "FINDING_PROVENANCE_MISSING",
+                    f"Evidence item {index + 1} in {vector} has no provenance mapping."
+                ))
+                continue
+            excerpt = evidence.get("source_excerpt", evidence.get("excerpt", evidence.get("quote")))
+            if not isinstance(excerpt, str) or not excerpt.strip():
+                violations.append(GateViolation(
+                    "FINDING_EXCERPT_MISSING",
+                    f"Evidence item {index + 1} in {vector} has no verbatim source excerpt."
+                ))
+                continue
+            claims.append({
+                "claim": str(evidence.get("claim") or evidence.get("statement") or excerpt),
+                "evidence": excerpt,
+                "provenance": dict(provenance),
+            })
+
+    claim_report = verify_claims(claims, corpus, fetch_results=fetch_results) if claims else GateReport(
+        False, [GateViolation("NO_VERIFIABLE_HYPOTHESIS_EVIDENCE", "No complete source-backed finding could be verified.")]
+    )
+    violations.extend(claim_report.violations)
+    return GateReport(
+        passed=not violations,
+        violations=violations,
+        checked_claims=claim_report.checked_claims,
+        corpus_dois=claim_report.corpus_dois,
+    )
