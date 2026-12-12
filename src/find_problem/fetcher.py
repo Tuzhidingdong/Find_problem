@@ -353,9 +353,17 @@ def _webvpn_si_candidates(
 ) -> list[str]:
     """Rebuild an authenticated publisher proxy route only after public SI failure."""
     choices: list[str] = []
-    if re.search(r"(^|//)libywn\.ucas\.ac\.cn/", raw_url, re.I):
-        choices.append(raw_url)
     parsed = urlsplit(public_url)
+    known_publisher_hosts = {
+        "pubs.acs.org", "link.springer.com", "static-content.springer.com",
+        "onlinelibrary.wiley.com", "www.nature.com", "pubs.rsc.org", "rsc.org",
+        "www.sciencedirect.com", "sciencedirect.com", "www.science.org",
+    }
+    if (
+        re.search(r"(^|//)libywn\.ucas\.ac\.cn/", raw_url, re.I)
+        and (parsed.hostname or "").lower() in known_publisher_hosts
+    ):
+        choices.append(raw_url)
     host = (parsed.hostname or "").lower()
     publisher_hosts = {
         "acs": {"pubs.acs.org"},
