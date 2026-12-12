@@ -64,6 +64,17 @@ def parse_subpanels_from_caption(
     header = CAPTION_START_RE.match(clean)
     if header:
         body = clean[header.end():].lstrip(" |｜:：.")
+        title_sentence = re.match(
+            r"^(?:Figure|Fig\\.?|Scheme)\\s+\\d+\\s*[|｜:：.]\\s*[^.]+?\\.\\s*(.*)$",
+            clean,
+            flags=re.IGNORECASE,
+        )
+        if title_sentence:
+            # A caption that begins "(a) ..." has no title sentence before its
+            # first panel; retain the complete post-header body in that case.
+            title_prefix = clean[:title_sentence.start(1)]
+            if not re.search(r"\\(\\s*a\\s*\\)", title_prefix, flags=re.IGNORECASE):
+                body = title_sentence.group(1).lstrip()
 
     subpanels: list[str] = []
     clauses: dict[str, str] = {}
@@ -73,7 +84,7 @@ def parse_subpanels_from_caption(
         r"\(([a-zA-Z](?:\s*(?:[-–—,]|to|and)\s*[a-zA-Z])*)\)"
         r"|"
         r"(?:(?<=^)|(?<=[\.\;\:])\s+)(?:"
-        r"\b([a-zA-Z](?:\s*[-–—,]\s*[a-zA-Z])*)\b[,]?"
+        r"\b([a-zA-Z](?:\s*[-–—,]\s*[a-zA-Z])+)\b[,]?"
         r"|"
         r"\b([a-z])\b(?:[,:]|\s+(?=[A-Z0-9]))"
         r"|"
@@ -154,11 +165,19 @@ class _RenderedHTMLParser(HTMLParser):
         self._context: list[tuple[str, str]] = []
         self._capture: dict[str, Any] | None = None
         self._skip: list[str] = []
-        self._figure_stack: list[int] = []
+        self._figure_stack: list[tuple[str, int, int]] = []
+        self._element_stack: list[tuple[str, int]] = []
+        self._element_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         values = {key.lower(): str(value or "") for key, value in attrs}
+        if tag not in _VOID_TAGS:
+            self._element_depth += 1
+            depth = self._element_depth
+            self._element_stack.append((tag, depth))
+        else:
+            depth = self._element_depth
         if tag == "meta":
             key = (values.get("name") or values.get("property") or "").strip().casefold()
             content = values.get("content", "").strip()
@@ -170,6 +189,7 @@ class _RenderedHTMLParser(HTMLParser):
                 self._skip.append(tag)
             return
         marker = (values.get("id", "") + " " + values.get("class", "")).casefold()
+        class_tokens = {item.casefold() for item in values.get("class", "").split()}
         if tag in _SKIP_TAGS or any(
             word in marker for word in ("ref-list", "references", "bibliography", "footnotes")
         ):
@@ -182,8 +202,13 @@ class _RenderedHTMLParser(HTMLParser):
                 link = urljoin(self.base_url, href)
                 if link not in self.si_links:
                     self.si_links.append(link)
-        is_figure = tag == "figure" or any(
-            word in marker for word in ("article-figure", "figure-container")
+        is_figure = (
+            tag == "figure"
+            or bool(values.get("data-fp-figure-id", "").strip())
+            or values.get("data-component", "").strip().casefold() == "figure"
+            or bool(class_tokens.intersection({
+                "figure", "fig", "nlm_fig", "article-figure", "figure-container",
+            }))
         )
         if is_figure:
             self.figures.append({
@@ -192,7 +217,7 @@ class _RenderedHTMLParser(HTMLParser):
                 "caption_bbox": _bbox(values.get("data-fp-caption-bbox")),
                 "asset": values.get("data-fp-image-file", ""),
             })
-            self._figure_stack.append(len(self.figures) - 1)
+            self._figure_stack.append((tag, depth, len(self.figures) - 1))
         if tag in {"section", "div", "article"} and any(
             word in marker for word in ("abstract", "abstract-content")
         ):
@@ -212,11 +237,22 @@ class _RenderedHTMLParser(HTMLParser):
                 "kind": kind,
                 "text": [],
                 "heading": self.heading,
-                "figure_index": self._figure_stack[-1] if is_caption and self._figure_stack else None,
+                "figure_index": self._figure_stack[-1][2] if is_caption and self._figure_stack else None,
             }
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
+        closing_depth = None
+        for open_index in range(len(self._element_stack) - 1, -1, -1):
+            open_tag, open_depth = self._element_stack[open_index]
+            if open_tag == tag:
+                closing_depth = open_depth
+                del self._element_stack[open_index:]
+                self._element_depth = closing_depth - 1
+                break
+        if closing_depth is not None:
+            while self._figure_stack and self._figure_stack[-1][1] >= closing_depth:
+                self._figure_stack.pop()
         if self._skip:
             for index in range(len(self._skip) - 1, -1, -1):
                 if self._skip[index] == tag:
@@ -236,8 +272,6 @@ class _RenderedHTMLParser(HTMLParser):
                     if kind == "caption" and figure_index is not None:
                         self.figures[figure_index]["caption"] = value
             self._capture = None
-        if tag == "figure" and self._figure_stack:
-            self._figure_stack.pop()
         if self._context and self._context[-1][0] == tag:
             _context_tag, old_heading = self._context.pop()
             self.heading = old_heading

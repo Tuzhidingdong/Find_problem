@@ -103,6 +103,7 @@ class FetchResult:
     error_reason: str | None = None
     main_xml_path: str | None = None
     main_html_path: str | None = None
+    figures_dir: str | None = None
 
     def __post_init__(self) -> None:
         self.main_status = MainFetchStatus(self.main_status)

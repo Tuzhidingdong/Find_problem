@@ -154,6 +154,7 @@ def test_rendered_cdp_html_and_figure_harvesting_use_zero_pdf_quota(tmp_path, do
     from find_problem.fetcher import _slug
     image = tmp_path / f"{_slug(doi)}_figures" / "fig_1_full_pdf.png"
     assert image.read_bytes() == PNG
+    assert result.figures_dir == str(image.parent.resolve())
     assert not quota_path.exists()
     assert reader.calls and proxy_calls
 
@@ -455,3 +456,79 @@ def test_extractor_html_figures_dir_preserves_existing_interchange_schema(tmp_pa
         "doi", "sections", "figures_tables", "quantitative_claims", "stated_limitations",
     }
     assert any(item["label"] == "Figure 1" for item in payload["figures_tables"])
+
+
+def _export_caption_record(tmp_path: Path, caption: str) -> dict:
+    html_path = tmp_path / "caption.article.html"
+    html_path.write_text(
+        "<html><body><article><figure><figcaption>"
+        + caption
+        + "</figcaption></figure></article></body></html>",
+        encoding="utf-8",
+    )
+    figures_dir = tmp_path / "caption_figures"
+    figures_dir.mkdir(exist_ok=True)
+    (figures_dir / "fig_1_full_pdf.png").write_bytes(PNG)
+    bundle = export_wechat_bundle(
+        html_path, tmp_path / "caption_bundle", figures_dir=figures_dir,
+        doi="10.1021/caption-example",
+    )
+    return bundle["figures"][0]
+
+
+def test_single_panel_caption_article_a_is_not_a_subpanel(tmp_path):
+    figure = _export_caption_record(
+        tmp_path,
+        "Figure 1. A schematic illustration of the catalyst without subpanels.",
+    )
+    assert figure["subpanels_detected"] == []
+    assert figure["subpanel_clauses"] == {}
+
+
+def test_title_sentence_is_removed_before_subpanel_clause_scanning(tmp_path):
+    figure = _export_caption_record(
+        tmp_path,
+        "Figure 1. A schematic of the system. (a) SEM image. (b) TEM image.",
+    )
+    assert figure["subpanels_detected"] == ["a", "b"]
+    assert figure["subpanel_clauses"]["a"] == "(a) SEM image"
+    assert figure["subpanel_clauses"]["b"] == "(b) TEM image"
+
+
+def test_consecutive_div_figure_containers_pair_captions_without_stack_leakage():
+    from find_problem.wechat_parity import _RenderedHTMLParser
+
+    html = """<html><body><article>
+    <div class="figure" data-fp-figure-id="1">
+      <div class="figure-caption">Figure 1. First figure caption is long enough to be retained.</div>
+    </div>
+    <div class="figure" data-fp-figure-id="2">
+      <div class="figure-caption">Figure 2. Second figure caption is long enough to be retained.</div>
+    </div>
+    </article></body></html>"""
+    parser = _RenderedHTMLParser("https://publisher.example/article")
+    parser.feed(html)
+    parser.close()
+
+    assert len(parser.figures) == 2
+    assert [item["caption"] for item in parser.figures] == [
+        "Figure 1. First figure caption is long enough to be retained.",
+        "Figure 2. Second figure caption is long enough to be retained.",
+    ]
+    assert parser._figure_stack == []
+    assert parser._element_depth == 0
+
+
+def test_fetch_result_figures_dir_is_optional_for_legacy_payloads(tmp_path):
+    from find_problem.schemas import FetchResult
+
+    legacy = FetchResult.from_dict({"doi": "10.1021/example"})
+    assert legacy.figures_dir is None
+
+    figures_dir = str((tmp_path / "figures").resolve())
+    current = FetchResult.from_dict({
+        "doi": "10.1021/example",
+        "figures_dir": figures_dir,
+    })
+    assert current.figures_dir == figures_dir
+    assert current.to_dict()["figures_dir"] == figures_dir

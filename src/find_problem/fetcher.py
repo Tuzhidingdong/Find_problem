@@ -980,6 +980,7 @@ class LiteratureFetcher:
 
         html_path: Path | None = None
         figure_dir: Path | None = None
+        saved_figures_dir: str | None = None
         vpn_candidates: list[str] = []
         vpn_state = "ACCESS_FAILED"
         if main_bytes is None and not oa_only and not require_pdf:
@@ -1017,6 +1018,8 @@ class LiteratureFetcher:
                         html_path = candidate_path
                         vpn_state = "OK"
                         method = "Tier2_Edge_CDP_HTML"
+                        if save_figures:
+                            saved_figures_dir = getattr(cdp_result, "figures_dir", None)
                         self._last_webvpn_si_urls.extend(
                             getattr(cdp_result, "si_urls", []) or []
                         )
@@ -1042,6 +1045,7 @@ class LiteratureFetcher:
                     doi=clean_doi, main_status=MainFetchStatus.OK, si_status=si_status,
                     si_paths=si_paths, main_xml_path=self.last_xml_path,
                     main_html_path=str(html_path), method_used=method or "Tier2_WebVPN_HTML",
+                    figures_dir=saved_figures_dir,
                     error_reason=None,
                 )
 
