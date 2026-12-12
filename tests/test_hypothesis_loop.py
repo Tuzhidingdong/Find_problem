@@ -233,6 +233,7 @@ def test_hypothesis_evidence_gate_requires_all_four_verified_source_vectors():
             "status": "REVIEWED", "search_date": "2026-12-12",
             "sources": ["Crossref"], "inspected_records": [doi],
             "access_status": "OK", "decision": "NO_KILL",
+            "counter_evidence_checked": "Compared the closest prior-art source with this mechanism and scope.",
             "evidence": [{"claim": quote, "source_excerpt": quote, "provenance": provenance}],
             "provenance": [provenance],
         }
@@ -300,3 +301,99 @@ def test_finalist_provenance_excludes_unused_corpus_coordinates(tmp_path):
     assert "Gap-check summary:" in report
     assert "10.9999/unused-" not in report
     assert len(report) < 6000
+
+
+def test_review_doi_only_adversarial_vectors_are_rejected_as_self_citation():
+    problem, review, _, _ = _problem_and_sources()
+    external_doi = "10.1000/independent-adversarial"
+    external_one = Provenance(external_doi, "Results", "Figure 1")
+    external_two = Provenance(external_doi, "Discussion", "Figure 2")
+    external = ExtractedPaper(
+        doi=external_doi,
+        sections=[
+            PaperSection("Results", "An independent control shows no matching effect.", external_one),
+            PaperSection("Discussion", "The adjacent method has a distinct operating regime.", external_two),
+        ],
+    )
+    review_excerpt = review.sections[0].text
+    findings = {}
+    for vector in (
+        "direct_counterexamples",
+        "blank_controls_and_extreme_limits",
+        "adjacent_field_prior_art",
+        "recent_theoretical_scoops",
+    ):
+        if vector in {"direct_counterexamples", "recent_theoretical_scoops"}:
+            source, excerpt = problem.provenance, review_excerpt
+        elif vector == "blank_controls_and_extreme_limits":
+            source, excerpt = external_one, "An independent control shows no matching effect."
+        else:
+            source, excerpt = external_two, "The adjacent method has a distinct operating regime."
+        findings[vector] = {
+            "status": "REVIEWED",
+            "search_date": "2026-12-12",
+            "sources": ["OpenAlex"],
+            "inspected_records": [source.doi],
+            "access_status": "OK",
+            "decision": "NO_KILL",
+            "findings": f"Reviewed {vector}; no kill result was recorded.",
+            "counter_evidence_checked": "Compared the nearest inspected record with the proposed mechanism and scope.",
+            "evidence": [{
+                "claim": excerpt,
+                "source_excerpt": excerpt,
+                "provenance": source.to_dict(),
+            }],
+            "provenance": [source.to_dict()],
+        }
+
+    # An unrelated external DOI in the parallel provenance array must not count as
+    # a cited independent source when the evidence item itself cites only the review.
+    for vector in ("direct_counterexamples", "recent_theoretical_scoops"):
+        findings[vector]["provenance"].append(external_one.to_dict())
+
+    report = verify_hypothesis_evidence(
+        findings, [review, external], review_doi=problem.review_doi,
+    )
+    assert not report.passed
+    assert "SELF_CITATION_ONLY_ADVERSARIAL" in {
+        item.code for item in report.violations
+    }
+
+
+def test_no_kill_requires_counter_evidence_checked_or_explicit_prior_art_reason():
+    problem, _, _, _ = _problem_and_sources()
+    external_doi = "10.1000/no-kill-check"
+    source = Provenance(external_doi, "Results", "Figure 1")
+    excerpt = "The independent study measures a distinct degradation pathway."
+    paper = ExtractedPaper(
+        doi=external_doi, sections=[PaperSection("Results", excerpt, source)]
+    )
+    findings = {}
+    for vector in (
+        "direct_counterexamples",
+        "blank_controls_and_extreme_limits",
+        "adjacent_field_prior_art",
+        "recent_theoretical_scoops",
+    ):
+        findings[vector] = {
+            "status": "REVIEWED",
+            "search_date": "2026-12-12",
+            "sources": ["OpenAlex"],
+            "inspected_records": [external_doi],
+            "access_status": "OK",
+            "decision": "NO_KILL",
+            "findings": "No disqualifying evidence found.",
+            "evidence": [{
+                "claim": excerpt,
+                "source_excerpt": excerpt,
+                "provenance": source.to_dict(),
+            }],
+            "provenance": [source.to_dict()],
+        }
+    report = verify_hypothesis_evidence(
+        findings, [paper], review_doi=problem.review_doi,
+    )
+    assert not report.passed
+    assert "NO_KILL_WITHOUT_COUNTER_EVIDENCE" in {
+        item.code for item in report.violations
+    }
