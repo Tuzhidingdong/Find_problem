@@ -41,6 +41,33 @@ hypothesis.
    bypass, reset, or silently override the local quota ledger. When no PDF quota remains, stop PDF
    downloads and report the quota-exceeded condition; online HTML reading may still proceed.
 
+## Rendered publisher HTML through existing Edge CDP
+
+1. When publisher HTML is incomplete because of JavaScript hydration, lazy-loaded article
+   content, or client-rendered figures, use the find-problem fetch --cdp-html command to attach
+   to an already-running Edge instance at FIND_PROBLEM_EDGE_CDP_ENDPOINT (default
+   http://127.0.0.1:9222). The reader reuses an existing browser context and UCAS WebVPN session;
+   it must never launch, kill, or re-profile Edge and must never log cookies, authorization
+   headers, proxy tokens, or session values.
+2. HTML rendering, DOM inspection, figure image retrieval, and element screenshots are not
+   PDF downloads and consume **0 PDF quota**. A rendered page must pass the same fail-closed
+   article validator as the HTTP HTML reader; login, authentication, abstract-only, and
+   paywall pages are ACCESS_FAILED, not full text.
+3. Use --save-figures with CDP HTML reading to save figure PNGs as
+   figures/fig_<N>_full_pdf.png. Retain the verbatim standalone caption and DOM bounding boxes.
+   Do not infer PDF page numbers or render DPI from browser coordinates.
+4. When --include-si is enabled, extract SI links from the rendered DOM, de-proxy known UCAS
+   WebVPN prefixes to canonical publisher URLs, and try each public URL through the non-VPN
+   HTTP session first. Only after the public request fails may an authenticated WebVPN SI PDF
+   request be attempted, and only when PDF quota remains. Count quota only after the response
+   passes the verified-PDF check.
+5. To export downstream-compatible artifacts, use
+   find-problem extract --doi DOI --html PATH --figures-dir DIR --export-wechat-bundle OUT_DIR.
+   It writes figures/, full_text_extracted.md, and full_paper_bundle.json with WeChat_bat
+   extractor version 2.2.0 keys, figure fields, filenames, and section structures. HTML
+   sources explicitly use zero sentinels for inapplicable PDF page number and render DPI;
+   these are not claims of PDF pagination.
+
 ## Step 1 — Anomaly-First (mandatory entry gate)
 
 1. Begin with a specific experimental contradiction, unexplained observation, reproducibility
