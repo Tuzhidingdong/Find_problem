@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urljoin
 
+from .cdp_reader import EdgeCDPArticleReader
 from .schemas import (
     ACCESS_FAILED, FetchResult, MainFetchStatus, NOT_REPORTED, PaperRecord, SIFetchStatus,
 )
@@ -297,6 +298,63 @@ def _extract_si_links(html: str, base_url: str) -> list[str]:
     return links
 
 
+def deproxy_webvpn_url(url: str, proxy_bases: Mapping[str, str] | None = None) -> str:
+    """Convert known UCAS WebVPN-wrapped SI hrefs to canonical public publisher URLs.
+
+    Opaque proxy path tokens are discarded and never emitted to logs. Unknown proxy
+    hosts are left untouched so a caller can still attempt an authenticated fallback.
+    """
+    value = unescape(str(url or "").strip())
+    if not value:
+        return ""
+    bases = proxy_bases or PROXY_BASES
+    canonical_hosts = {
+        "acs": "pubs.acs.org", "springer": "link.springer.com",
+        "wiley": "onlinelibrary.wiley.com", "nature": "www.nature.com",
+        "rsc": "pubs.rsc.org", "elsevier": "www.sciencedirect.com",
+        "science": "www.science.org",
+    }
+    for publisher, raw_base in bases.items():
+        base = str(raw_base or "").rstrip("/") + "/"
+        if not base.strip("/"):
+            continue
+        if value.lower().startswith(base.lower()):
+            tail = value[len(base):].lstrip("/")
+            tail = re.sub(r"^(?:https?)/", "", tail, flags=re.I)
+            if re.match(
+                r"^(?:pubs\.acs\.org|link\.springer\.com|static-content\.springer\.com|"
+                r"onlinelibrary\.wiley\.com|www\.nature\.com|pubs\.rsc\.org|rsc\.org|"
+                r"www\.sciencedirect\.com|[a-z0-9.-]*sciencedirect\.com|www\.science\.org)/",
+                tail, re.I,
+            ):
+                return "https://" + tail
+            host = canonical_hosts.get(publisher)
+            if host and tail:
+                return "https://" + host + "/" + tail
+    if re.search(r"(^|//)libywn\.ucas\.ac\.cn/", value, re.I):
+        match = re.search(
+            r"/(?:https|http)/[^/]+/(?:https?/)?"
+            r"((?:pubs\.acs\.org|link\.springer\.com|static-content\.springer\.com|"
+            r"onlinelibrary\.wiley\.com|www\.nature\.com|pubs\.rsc\.org|rsc\.org|"
+            r"www\.sciencedirect\.com|[a-z0-9.-]*sciencedirect\.com|www\.science\.org)/.*)$",
+            value, re.I,
+        )
+        if match:
+            return "https://" + match.group(1)
+        return value
+    return value
+
+
+def _normalize_si_urls(urls: Iterable[str], proxy_bases: Mapping[str, str]) -> list[str]:
+    normalized: list[str] = []
+    for raw in urls:
+        value = deproxy_webvpn_url(raw, proxy_bases)
+        if value.startswith(("https://", "http://")) and value not in normalized:
+            normalized.append(value)
+    return normalized
+
+
+
 class EdgeCDPBrowserFallback:
     """Optional attachment to an already-running Edge CDP endpoint; never launches Edge."""
 
@@ -351,6 +409,7 @@ class LiteratureFetcher:
         session: Any | None = None,
         vpn_session: VpnSession | Any | None = None,
         edge_cdp_fallback: Callable[[str, list[str]], bytes | None] | None = None,
+        cdp_reader: Any | None = None,
         min_pdf_bytes: int = 200_000,
         timeout: float = 35,
     ) -> None:
@@ -359,6 +418,7 @@ class LiteratureFetcher:
         vpn_cfg = self.config.get("vpn") if isinstance(self.config.get("vpn"), dict) else {}
         self.vpn = vpn_session or VpnSession(vpn_cfg)
         self.edge_cdp_fallback = edge_cdp_fallback
+        self.cdp_reader = cdp_reader or EdgeCDPArticleReader()
         self.min_pdf_bytes = max(8, int(min_pdf_bytes))
         self.timeout = timeout
         configured_bases = self.config.get("proxy_bases") or {}
@@ -368,6 +428,74 @@ class LiteratureFetcher:
         self.cache_dir = Path(cache_dir).expanduser() if cache_dir else None
         self.last_xml_path: str | None = None
         self._last_webvpn_si_urls: list[str] = []
+
+    def _download_si_files(
+        self,
+        doi: str,
+        candidates: Iterable[str],
+        storage_dir: Path,
+        get_quota_ledger: Callable[[], VpnQuotaLedger],
+        *,
+        include_vpn: bool,
+    ) -> tuple[list[str], bool]:
+        """Try canonical public SI URLs first; VPN PDF quota is the final fallback."""
+        urls = _normalize_si_urls(candidates, self.proxy_bases)
+        saved: list[str] = []
+        attempted = False
+        for index, url in enumerate(urls, start=1):
+            attempted = True
+            public_succeeded = False
+            try:
+                response = self._get(self.session, url)
+                body = _response_content(response)
+                if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
+                    target = storage_dir / f"{_slug(doi)}_SI_{index}.pdf"
+                    target.write_bytes(body)
+                    saved.append(str(target))
+                    public_succeeded = True
+            except Exception:
+                pass
+            if public_succeeded or not include_vpn:
+                continue
+
+            vpn_http = getattr(self.vpn, "session", None)
+            if vpn_http is None:
+                try:
+                    authenticated = self.vpn.ensure_authenticated()
+                except Exception:
+                    authenticated = False
+                self._webvpn_authenticated = bool(authenticated)
+                vpn_http = getattr(self.vpn, "session", None)
+            elif getattr(self.vpn, "auth_state", "") != "HEALTHY":
+                try:
+                    authenticated = self.vpn.ensure_authenticated()
+                except Exception:
+                    authenticated = False
+                self._webvpn_authenticated = bool(authenticated)
+            if not vpn_http or getattr(self.vpn, "auth_state", "") != "HEALTHY":
+                continue
+
+            reservation_day = None
+            try:
+                ledger = get_quota_ledger()
+                if ledger.remaining() <= 0:
+                    break
+                reservation_day = ledger.reserve_attempt()
+            except Exception:
+                break
+            if reservation_day is None:
+                break
+            try:
+                response = self._get(vpn_http, url)
+                body = _response_content(response)
+                if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
+                    ledger.record_success(reservation_day)
+                    target = storage_dir / f"{_slug(doi)}_SI_{index}.pdf"
+                    target.write_bytes(body)
+                    saved.append(str(target))
+            except Exception:
+                continue
+        return saved, attempted
 
     def _get(self, session: Any, url: str, *, params: Mapping[str, Any] | None = None) -> Any:
         return session.get(url, params=params, timeout=self.timeout, allow_redirects=True)
@@ -734,8 +862,10 @@ class LiteratureFetcher:
         require_pdf: bool = False,
         oa_only: bool = False,
         max_vpn_downloads: int | None = None,
+        cdp_html: bool = False,
+        save_figures: bool = False,
     ) -> FetchResult:
-        """Acquire OA/PMC first, then WebVPN HTML, and only then a quota-counted PDF."""
+        """Acquire OA/PMC, rendered HTML, then only a quota-counted PDF when needed."""
         clean_doi = normalize_doi(doi)
         if not clean_doi or "/" not in clean_doi:
             return FetchResult(
@@ -795,62 +925,61 @@ class LiteratureFetcher:
                 continue
 
         html_path: Path | None = None
+        figure_dir: Path | None = None
         vpn_candidates: list[str] = []
         vpn_state = "ACCESS_FAILED"
         if main_bytes is None and not oa_only and not require_pdf:
             try:
-                article_html, html_state, _html_candidates = self._webvpn_fetch_html(clean_doi)
+                article_html, html_state, html_candidates = self._webvpn_fetch_html(clean_doi)
             except Exception:
-                article_html, html_state = None, "ACCESS_FAILED"
+                article_html, html_state, html_candidates = None, "ACCESS_FAILED", []
             vpn_state = html_state
-            if article_html is not None and is_valid_article_html(article_html):
+            method = "Tier2_WebVPN_HTML" if article_html is not None else ""
+            if article_html is None and cdp_html:
+                html_candidates = list(dict.fromkeys(
+                    html_candidates + self._build_publisher_html_candidates(clean_doi)
+                    + [f"https://doi.org/{clean_doi}"]
+                ))
                 html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
-                html_path.write_text(article_html, encoding="utf-8")
+                figure_dir = storage_dir / f"{_slug(clean_doi)}_figures"
+                try:
+                    cdp_result = self.cdp_reader.read_article(
+                        clean_doi,
+                        html_candidates,
+                        html_path=html_path,
+                        figures_dir=figure_dir,
+                        save_figures=save_figures,
+                    )
+                except Exception:
+                    cdp_result = None
+                if cdp_result is not None and getattr(cdp_result, "success", False):
+                    candidate_path = Path(getattr(cdp_result, "html_path", "") or html_path)
+                    try:
+                        candidate_html = candidate_path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        candidate_html = ""
+                    if candidate_html and is_valid_article_html(candidate_html):
+                        article_html = candidate_html
+                        html_path = candidate_path
+                        vpn_state = "OK"
+                        method = "Tier2_Edge_CDP_HTML"
+                        self._last_webvpn_si_urls.extend(
+                            getattr(cdp_result, "si_urls", []) or []
+                        )
+                        self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+            if article_html is not None and is_valid_article_html(article_html):
+                if html_path is None:
+                    html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
+                    html_path.write_text(article_html, encoding="utf-8")
+                elif not html_path.is_file():
+                    html_path.write_text(article_html, encoding="utf-8")
+
                 si_candidates = _as_urls(paper.si_urls) if paper is not None else []
                 si_candidates.extend(self._last_webvpn_si_urls)
-                si_paths: list[str] = []
-                si_attempted = False
-                quota_blocked = False
-                if include_si:
-                    download_sessions: list[tuple[Any, bool]] = [(self.session, False)]
-                    vpn_http = getattr(self.vpn, "session", None)
-                    if vpn_http is not None and getattr(self.vpn, "auth_state", "") == "HEALTHY":
-                        download_sessions.append((vpn_http, True))
-                    for index, url in enumerate(list(dict.fromkeys(si_candidates)), start=1):
-                        si_attempted = True
-                        downloaded = False
-                        for download_session, is_vpn in download_sessions:
-                            reservation_day = None
-                            if is_vpn:
-                                try:
-                                    ledger = get_quota_ledger()
-                                    if ledger.remaining() <= 0:
-                                        quota_blocked = True
-                                        break
-                                    reservation_day = ledger.reserve_attempt()
-                                except Exception:
-                                    quota_blocked = True
-                                    break
-                                if reservation_day is None:
-                                    quota_blocked = True
-                                    break
-                            try:
-                                response = self._get(download_session, url)
-                                body = _response_content(response)
-                                if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
-                                    if is_vpn and reservation_day is not None:
-                                        ledger.record_success(reservation_day)
-                                    si_path = storage_dir / f"{_slug(clean_doi)}_SI_{index}.pdf"
-                                    si_path.write_bytes(body)
-                                    si_paths.append(str(si_path))
-                                    downloaded = True
-                                    break
-                            except Exception:
-                                continue
-                        if quota_blocked:
-                            break
-                        if downloaded:
-                            continue
+                si_paths, si_attempted = self._download_si_files(
+                    clean_doi, si_candidates, storage_dir, get_quota_ledger,
+                    include_vpn=include_si,
+                ) if include_si else ([], False)
                 si_status = (
                     SIFetchStatus.OK if si_paths else
                     SIFetchStatus.ACCESS_FAILED if si_attempted else SIFetchStatus.NOT_FOUND
@@ -858,7 +987,7 @@ class LiteratureFetcher:
                 return FetchResult(
                     doi=clean_doi, main_status=MainFetchStatus.OK, si_status=si_status,
                     si_paths=si_paths, main_xml_path=self.last_xml_path,
-                    main_html_path=str(html_path), method_used="Tier2_WebVPN_HTML",
+                    main_html_path=str(html_path), method_used=method or "Tier2_WebVPN_HTML",
                     error_reason=None,
                 )
 
@@ -950,46 +1079,10 @@ class LiteratureFetcher:
                         break
             except Exception:
                 continue
-        si_candidates = list(dict.fromkeys(si_candidates))
-        si_paths: list[str] = []
-        si_attempted = False
-        if include_si:
-            download_sessions: list[tuple[Any, bool]] = [(self.session, False)]
-            vpn_http = getattr(self.vpn, "session", None)
-            if not oa_only and vpn_http is not None and getattr(self.vpn, "auth_state", "") == "HEALTHY":
-                download_sessions.append((vpn_http, True))
-            quota_blocked = False
-            for index, url in enumerate(si_candidates, start=1):
-                si_attempted = True
-                for download_session, is_vpn in download_sessions:
-                    reservation_day = None
-                    if is_vpn:
-                        try:
-                            ledger = get_quota_ledger()
-                            if ledger.remaining() <= 0:
-                                quota_blocked = True
-                                break
-                            reservation_day = ledger.reserve_attempt()
-                        except Exception:
-                            quota_blocked = True
-                            break
-                        if reservation_day is None:
-                            quota_blocked = True
-                            break
-                    try:
-                        response = self._get(download_session, url)
-                        body = _response_content(response)
-                        if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
-                            if is_vpn and reservation_day is not None:
-                                get_quota_ledger().record_success(reservation_day)
-                            si_path = storage_dir / f"{_slug(clean_doi)}_SI_{index}.pdf"
-                            si_path.write_bytes(body)
-                            si_paths.append(str(si_path))
-                            break
-                    except Exception:
-                        continue
-                if quota_blocked:
-                    break
+        si_paths, si_attempted = self._download_si_files(
+            clean_doi, si_candidates, storage_dir, get_quota_ledger,
+            include_vpn=include_si and not oa_only,
+        ) if include_si else ([], False)
         si_status = (
             SIFetchStatus.OK if si_paths else
             SIFetchStatus.ACCESS_FAILED if si_attempted else SIFetchStatus.NOT_FOUND
