@@ -269,6 +269,8 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
         lines.append(str(prediction or "Not explicitly supplied in the submitted audit; obtain a concrete measurable prediction before experimental use."))
         lines.extend(["", "### Complete DOI / figure-table provenance", ""])
         provenance_rows = _format_provenance(state.open_problem.provenance.to_dict())
+        provenance_rows.extend(_format_provenance(getattr(state, "_gap_check_result", {})))
+        provenance_rows.extend(_format_provenance(getattr(state, "_recent_papers", [])))
         if isinstance(audit, Mapping):
             provenance_rows.extend(_format_provenance(audit.get("matrix", [])))
         provenance_rows.extend(_format_provenance(provenance_report))
