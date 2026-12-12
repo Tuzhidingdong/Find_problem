@@ -18,7 +18,7 @@ CAPTION_START_RE = re.compile(
     r"^\s*((?:Figure|FIGURE|Fig\.?|FIG\.?|Scheme|SCHEME)\s+(\d+))"
     r"\s*(?:[|｜:：.]|\s+[A-Z(（])"
 )
-FIGURE_SELECTOR = "figure, .figure, [data-component='figure'], .article-figure"
+FIGURE_SELECTOR = "figure, .figure, .fig, .NLM_fig, [data-component='figure'], .article-figure, [class*='figure-container']"
 
 _LAZY_IMAGE_SCRIPT = r"""
 () => {
@@ -82,12 +82,20 @@ class _SILinkParser(HTMLParser):
         self.links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = dict(attrs)
-        if tag.lower() != "a":
-            return
-        href = str(values.get("href") or "").strip()
-        if href and re.search(r"suppinfo|supporting|supplement|si(?:\.|%2e)pdf", href, re.I):
-            self.links.append(href)
+        values = {key.lower(): str(value or "") for key, value in attrs}
+        tag = tag.lower()
+        candidates = []
+        if tag == "a":
+            candidates.extend((values.get("href", ""), values.get("data-href", "")))
+        elif tag == "meta":
+            candidates.append(values.get("content", ""))
+        elif tag == "link":
+            candidates.append(values.get("href", ""))
+        for raw in candidates:
+            href = str(raw or "").strip()
+            if href and re.search(r"suppinfo|supporting|supplement|si(?:\.|%2e)pdf", href, re.I):
+                if href not in self.links:
+                    self.links.append(href)
 
 
 class EdgeCDPArticleReader:
@@ -204,6 +212,11 @@ class EdgeCDPArticleReader:
         output_html.parent.mkdir(parents=True, exist_ok=True)
         if save_figures:
             output_figures.mkdir(parents=True, exist_ok=True)
+            for stale in output_figures.glob("*.png"):
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
 
         playwright = browser = None
         owned_pages: list[Any] = []
