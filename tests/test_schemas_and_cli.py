@@ -161,6 +161,23 @@ def test_open_problem_json_round_trip_preserves_review_provenance():
     assert restored.review_year == 2025
 
 
+def test_open_problem_rejects_provenance_from_another_review():
+    with pytest.raises(ValueError, match="must match review_doi"):
+        OpenProblem(
+            problem_id="P-002",
+            statement="An unresolved question.",
+            field_context="A scientific field",
+            review_doi="10.1000/review-a",
+            review_year=2025,
+            provenance=Provenance(
+                doi="10.1000/review-b",
+                section="6.2",
+                figure_table="NOT_REPORTED",
+            ),
+            source_excerpt="An explicit unresolved statement.",
+        )
+
+
 def test_gap_check_result_serializes_resolution_enum_and_provenance():
     result = GapCheckResult(
         problem_id="P-001",

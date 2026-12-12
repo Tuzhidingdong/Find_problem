@@ -327,6 +327,8 @@ class OpenProblem:
             raise ValueError("OpenProblem.review_year must not be empty")
         if not isinstance(self.provenance, Provenance):
             raise TypeError("OpenProblem.provenance must be a Provenance instance")
+        if self.provenance.doi != self.review_doi:
+            raise ValueError("OpenProblem.provenance.doi must match review_doi")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -393,7 +395,7 @@ class GapCheckResult:
             problem_id=data["problem_id"],
             status=data["status"],
             search_window=data["search_window"],
-            checked_dois=list(data["checked_dois"]),
+            checked_dois=data["checked_dois"],
             answer_summary=data["answer_summary"],
             provenance=[Provenance.from_dict(item) for item in data["provenance"]],
         )
@@ -521,6 +523,6 @@ class HypothesisLoopState:
             attempts=[
                 HypothesisAttempt.from_dict(item) for item in data.get("attempts", [])
             ],
-            banned_directions=list(data.get("banned_directions", [])),
+            banned_directions=data.get("banned_directions", []),
             finalist_hypothesis_id=data.get("finalist_hypothesis_id"),
         )
