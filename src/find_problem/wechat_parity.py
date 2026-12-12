@@ -61,12 +61,9 @@ def parse_subpanels_from_caption(
     """Use the source extractor's caption marker grammar (bold-font hints are PDF-only)."""
     clean = " ".join((caption_text or "").split())
     body = clean
-    header = re.match(
-        r"^(?:Figure|Fig\.?|Scheme)\s+\d+\s*[|｜:：.]\s*[^.]+?\.\s*(.*)$",
-        clean, re.I,
-    )
-    if header and header.group(1).strip():
-        body = header.group(1).strip()
+    header = CAPTION_START_RE.match(clean)
+    if header:
+        body = clean[header.end():].lstrip(" |｜:：.")
 
     subpanels: list[str] = []
     clauses: dict[str, str] = {}
@@ -76,7 +73,7 @@ def parse_subpanels_from_caption(
         r"\(([a-zA-Z](?:\s*(?:[-–—,]|to|and)\s*[a-zA-Z])*)\)"
         r"|"
         r"(?:(?<=^)|(?<=[\.\;\:])\s+)(?:"
-        r"\b([a-zA-Z](?:\s*[-–—,]\s*[a-zA-Z])+) \b[,]?"
+        r"\b([a-zA-Z](?:\s*[-–—,]\s*[a-zA-Z])*)\b[,]?"
         r"|"
         r"\b([a-z])\b(?:[,:]|\s+(?=[A-Z0-9]))"
         r"|"
