@@ -273,3 +273,254 @@ class FalsificationItem:
 
 
 SCHEMA_VERSION = "1.0"
+
+
+# Version 2 discovery and hypothesis-loop contracts. The v1.0 records above remain
+# intentionally unchanged so existing serialized records keep their original shape.
+
+
+class ResolutionStatus(str, Enum):
+    """Outcome of checking a review-derived research gap against later literature."""
+
+    SOLVED = "SOLVED"
+    PARTIALLY_SOLVED = "PARTIALLY_SOLVED"
+    UNRESOLVED = "UNRESOLVED"
+    BLOCKED_ACCESS = "BLOCKED_ACCESS"
+
+
+class LoopStatus(str, Enum):
+    """Lifecycle state for iterative hypothesis generation and screening."""
+
+    ITERATING = "ITERATING"
+    SURVIVED = "SURVIVED"
+    EXHAUSTED = "EXHAUSTED"
+
+
+def _require_non_empty_text(value: Any, field_name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+
+
+def _require_optional_text(value: Any, field_name: str) -> None:
+    if value is not None and not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string or None")
+
+
+@dataclass
+class OpenProblem:
+    """A review-sourced open problem with traceable original wording."""
+
+    problem_id: str
+    statement: str
+    field_context: str
+    review_doi: str
+    review_year: int | str
+    provenance: Provenance
+    source_excerpt: str
+
+    def __post_init__(self) -> None:
+        for name in ("problem_id", "statement", "field_context", "review_doi", "source_excerpt"):
+            _require_non_empty_text(getattr(self, name), f"OpenProblem.{name}")
+        if isinstance(self.review_year, bool) or not isinstance(self.review_year, (int, str)):
+            raise TypeError("OpenProblem.review_year must be an integer or string")
+        if isinstance(self.review_year, str) and not self.review_year.strip():
+            raise ValueError("OpenProblem.review_year must not be empty")
+        if not isinstance(self.provenance, Provenance):
+            raise TypeError("OpenProblem.provenance must be a Provenance instance")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "problem_id": self.problem_id,
+            "statement": self.statement,
+            "field_context": self.field_context,
+            "review_doi": self.review_doi,
+            "review_year": self.review_year,
+            "provenance": self.provenance.to_dict(),
+            "source_excerpt": self.source_excerpt,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "OpenProblem":
+        return cls(
+            problem_id=data["problem_id"],
+            statement=data["statement"],
+            field_context=data["field_context"],
+            review_doi=data["review_doi"],
+            review_year=data["review_year"],
+            provenance=Provenance.from_dict(data["provenance"]),
+            source_excerpt=data["source_excerpt"],
+        )
+
+
+@dataclass
+class GapCheckResult:
+    """Auditable result of checking whether later literature solved an open problem."""
+
+    problem_id: str
+    status: ResolutionStatus | str
+    search_window: str
+    checked_dois: list[str]
+    answer_summary: str
+    provenance: list[Provenance]
+
+    def __post_init__(self) -> None:
+        _require_non_empty_text(self.problem_id, "GapCheckResult.problem_id")
+        _require_non_empty_text(self.search_window, "GapCheckResult.search_window")
+        _require_non_empty_text(self.answer_summary, "GapCheckResult.answer_summary")
+        self.status = ResolutionStatus(self.status)
+        if not isinstance(self.checked_dois, list) or not all(
+            isinstance(doi, str) and doi.strip() for doi in self.checked_dois
+        ):
+            raise TypeError("GapCheckResult.checked_dois must be a list of non-empty strings")
+        if not isinstance(self.provenance, list) or not all(
+            isinstance(item, Provenance) for item in self.provenance
+        ):
+            raise TypeError("GapCheckResult.provenance entries must be Provenance instances")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "problem_id": self.problem_id,
+            "status": self.status.value,
+            "search_window": self.search_window,
+            "checked_dois": list(self.checked_dois),
+            "answer_summary": self.answer_summary,
+            "provenance": [item.to_dict() for item in self.provenance],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "GapCheckResult":
+        return cls(
+            problem_id=data["problem_id"],
+            status=data["status"],
+            search_window=data["search_window"],
+            checked_dois=list(data["checked_dois"]),
+            answer_summary=data["answer_summary"],
+            provenance=[Provenance.from_dict(item) for item in data["provenance"]],
+        )
+
+
+@dataclass
+class HypothesisAttempt:
+    """One autonomous candidate hypothesis and the outcome of screening it."""
+
+    attempt_index: int
+    hypothesis_id: str
+    statement: str
+    mechanism_summary: str
+    target_system: str
+    verdict: str
+    kill_stage: str | None = None
+    kill_reason: str | None = None
+    audit_report_path: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.attempt_index, bool) or not isinstance(self.attempt_index, int):
+            raise TypeError("HypothesisAttempt.attempt_index must be an integer")
+        if self.attempt_index < 1:
+            raise ValueError("HypothesisAttempt.attempt_index must be >= 1")
+        for name in (
+            "hypothesis_id",
+            "statement",
+            "mechanism_summary",
+            "target_system",
+            "verdict",
+        ):
+            _require_non_empty_text(getattr(self, name), f"HypothesisAttempt.{name}")
+        for name in ("kill_stage", "kill_reason", "audit_report_path"):
+            _require_optional_text(getattr(self, name), f"HypothesisAttempt.{name}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt_index": self.attempt_index,
+            "hypothesis_id": self.hypothesis_id,
+            "statement": self.statement,
+            "mechanism_summary": self.mechanism_summary,
+            "target_system": self.target_system,
+            "verdict": self.verdict,
+            "kill_stage": self.kill_stage,
+            "kill_reason": self.kill_reason,
+            "audit_report_path": self.audit_report_path,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "HypothesisAttempt":
+        return cls(
+            attempt_index=data["attempt_index"],
+            hypothesis_id=data["hypothesis_id"],
+            statement=data["statement"],
+            mechanism_summary=data["mechanism_summary"],
+            target_system=data["target_system"],
+            verdict=data["verdict"],
+            kill_stage=data.get("kill_stage"),
+            kill_reason=data.get("kill_reason"),
+            audit_report_path=data.get("audit_report_path"),
+        )
+
+
+@dataclass
+class HypothesisLoopState:
+    """Serializable state for the bounded hypothesis iteration loop."""
+
+    problem_id: str
+    open_problem: OpenProblem
+    max_attempts: int = 3
+    status: LoopStatus | str = LoopStatus.ITERATING
+    attempts: list[HypothesisAttempt] = field(default_factory=list)
+    banned_directions: list[str] = field(default_factory=list)
+    finalist_hypothesis_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_non_empty_text(self.problem_id, "HypothesisLoopState.problem_id")
+        if not isinstance(self.open_problem, OpenProblem):
+            raise TypeError("HypothesisLoopState.open_problem must be an OpenProblem instance")
+        if self.problem_id != self.open_problem.problem_id:
+            raise ValueError("HypothesisLoopState.problem_id must match open_problem.problem_id")
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int):
+            raise TypeError("HypothesisLoopState.max_attempts must be an integer")
+        if self.max_attempts < 1:
+            raise ValueError("HypothesisLoopState.max_attempts must be >= 1")
+        self.status = LoopStatus(self.status)
+        if not isinstance(self.attempts, list) or not all(
+            isinstance(item, HypothesisAttempt) for item in self.attempts
+        ):
+            raise TypeError("HypothesisLoopState.attempts entries must be HypothesisAttempt instances")
+        if len(self.attempts) > self.max_attempts:
+            raise ValueError("HypothesisLoopState.attempts cannot exceed max_attempts")
+        if not isinstance(self.banned_directions, list) or not all(
+            isinstance(item, str) and item.strip() for item in self.banned_directions
+        ):
+            raise TypeError("HypothesisLoopState.banned_directions must contain non-empty strings")
+        _require_optional_text(
+            self.finalist_hypothesis_id, "HypothesisLoopState.finalist_hypothesis_id"
+        )
+        if self.status is LoopStatus.SURVIVED and not self.finalist_hypothesis_id:
+            raise ValueError("a SURVIVED loop requires finalist_hypothesis_id")
+        if self.finalist_hypothesis_id and not any(
+            item.hypothesis_id == self.finalist_hypothesis_id for item in self.attempts
+        ):
+            raise ValueError("finalist_hypothesis_id must identify an entry in attempts")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "problem_id": self.problem_id,
+            "open_problem": self.open_problem.to_dict(),
+            "max_attempts": self.max_attempts,
+            "status": self.status.value,
+            "attempts": [item.to_dict() for item in self.attempts],
+            "banned_directions": list(self.banned_directions),
+            "finalist_hypothesis_id": self.finalist_hypothesis_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "HypothesisLoopState":
+        return cls(
+            problem_id=data["problem_id"],
+            open_problem=OpenProblem.from_dict(data["open_problem"]),
+            max_attempts=data.get("max_attempts", 3),
+            status=data.get("status", LoopStatus.ITERATING),
+            attempts=[
+                HypothesisAttempt.from_dict(item) for item in data.get("attempts", [])
+            ],
+            banned_directions=list(data.get("banned_directions", [])),
+            finalist_hypothesis_id=data.get("finalist_hypothesis_id"),
+        )
