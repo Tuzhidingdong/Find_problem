@@ -65,6 +65,7 @@ def test_search_appends_history_when_run_id_is_reused(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "_crossref", lambda *args, **kwargs: [])
     monkeypatch.setattr(engine, "_pubmed", lambda *args, **kwargs: [])
     monkeypatch.setattr(engine, "_europe_pmc", lambda *args, **kwargs: [])
+    monkeypatch.setattr(engine, "_arxiv", lambda *args, **kwargs: [])
 
     engine.search("first query", run_id="same-run")
     engine.search("second query", run_id="same-run")

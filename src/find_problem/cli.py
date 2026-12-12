@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
+COMMAND_NAMES = ("search", "scoop-scan", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -71,6 +71,8 @@ def _search(args: argparse.Namespace) -> int:
         # Preserve injected legacy SearchEngine handlers unless the opt-in flag is set.
         if bool(getattr(args, "reviews_only", False)):
             search_options["reviews_only"] = True
+        if not bool(getattr(args, "include_preprints", True)):
+            search_options["include_preprints"] = False
         records = engine.search(args.query, **search_options)
         result_path = Path(args.output_root) / run_id / "search_results.json"
         print(json.dumps({
@@ -145,7 +147,7 @@ def _fetch(args: argparse.Namespace) -> int:
         results = []
         allowed_paper_fields = {
             "doi", "title", "authors", "journal", "year", "abstract",
-            "urls", "open_access_pdf", "si_urls", "source",
+            "urls", "open_access_pdf", "si_urls", "source", "is_preprint",
         }
         for entry in entries:
             doi = str(entry["doi"]).strip()
@@ -669,6 +671,60 @@ def _loop_init(args: argparse.Namespace) -> int:
         return 1
 
 
+
+def _scoop_scan(args: argparse.Namespace) -> int:
+    """Run multi-query metadata recall, rank nearest competitors, and attempt public full text."""
+    try:
+        from find_problem.fetcher import LiteratureFetcher
+        from find_problem.hypothesis_loop import load_loop_state
+        from find_problem.scoop_scanner import run_scoop_scan
+        from find_problem.search_engine import SearchEngine
+
+        state = load_loop_state(args.state)
+        if state.status.value != "ITERATING":
+            raise ValueError("scoop-scan requires a loop in ITERATING state")
+        if any(item.hypothesis_id == args.hypothesis_id for item in state.attempts):
+            raise ValueError(f"hypothesis_id has already been submitted: {args.hypothesis_id}")
+        if args.limit_per_query < 1 or args.top_k < 1:
+            raise ValueError("--limit-per-query and --top-k must be greater than zero")
+
+        config = _load_config(getattr(args, "config", "config/sources.yaml"))
+        output = Path(args.output).expanduser() if args.output else (
+            Path(args.state).expanduser().with_name(f"{args.hypothesis_id}.scoop_audit.json")
+        )
+        search_root = output.parent / f"{output.stem}_search_runs"
+        search_engine = SearchEngine(config=config, run_root=search_root)
+        # Public OA/HTML attempts only: scoop-scan never consumes the shared WebVPN quota.
+        fetch_config = dict(config)
+        vpn_config = dict(fetch_config.get("vpn") or {})
+        vpn_config["daily_limit"] = 0
+        fetch_config["vpn"] = vpn_config
+        fulltext_fetcher = LiteratureFetcher(config=fetch_config)
+        summary = run_scoop_scan(
+            hypothesis_id=args.hypothesis_id, claim=args.claim, mechanism=args.mechanism,
+            target_system=args.target_system, as_of_year=datetime.now(timezone.utc).year,
+            limit_per_query=args.limit_per_query, top_k=args.top_k,
+            search_engine=search_engine, fulltext_fetcher=fulltext_fetcher,
+            output_dir=output.parent / f"{output.stem}_fulltext",
+        )
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(summary.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps({
+            "hypothesis_id": args.hypothesis_id,
+            "queries_executed": len(summary.queries_executed),
+            "total_candidates_screened": summary.total_candidates_screened,
+            "preprint_candidates_screened": summary.preprint_candidates_screened,
+            "nearest_competitors": len(summary.nearest_competitors),
+            "blind_spot_dois": summary.blind_spot_dois,
+            "coverage_sufficient": summary.coverage_sufficient,
+            "output_file": str(output),
+        }, ensure_ascii=False, indent=2))
+        return 0 if len(summary.queries_executed) >= 4 else 1
+    except Exception as exc:
+        print(f"scoop-scan: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
 def _loop_submit(args: argparse.Namespace) -> int:
     """Run the four-vector audit and both provenance gates, then persist one attempt."""
     try:
@@ -678,6 +734,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
         )
         from find_problem.provenance_gate import (
             _merge_gate_reports, verify_hypothesis_evidence, verify_open_problem,
+            verify_scoop_audit,
         )
         from find_problem.schemas import ExtractedPaper
 
@@ -768,8 +825,22 @@ def _loop_submit(args: argparse.Namespace) -> int:
             findings, corpus,
             review_doi=state.open_problem.review_doi,
         )
-        combined_gate = _merge_gate_reports([review_gate, hypothesis_gate])
+        gate_reports = [review_gate, hypothesis_gate]
+        scoop_audit_payload = None
+        scoop_audit_path = getattr(args, "scoop_audit", None)
+        if scoop_audit_path:
+            scoop_audit_payload = _read_json_file(scoop_audit_path)
+            if not isinstance(scoop_audit_payload, dict):
+                raise ValueError("--scoop-audit must contain a JSON object")
+            if str(scoop_audit_payload.get("hypothesis_id", "")) != str(args.hypothesis_id):
+                raise ValueError("--scoop-audit hypothesis_id must match --hypothesis-id")
+            gate_reports.append(verify_scoop_audit(
+                scoop_audit_payload, mechanism=args.mechanism,
+            ))
+        combined_gate = _merge_gate_reports(gate_reports)
         provenance_report = combined_gate.to_dict()
+        if scoop_audit_payload is not None:
+            audit_result["scoop_audit"] = scoop_audit_payload
         audit_result["provenance_report"] = provenance_report
         audit_result["provenance_gate"] = provenance_report
         audit_result["overall_survives"] = (
@@ -782,8 +853,11 @@ def _loop_submit(args: argparse.Namespace) -> int:
             "physical_precheck_summary": physical_precheck,
             "experimental_prediction": prediction,
             "provenance_report": provenance_report,
+            "scoop_audit": scoop_audit_payload,
             "audit_report_path": None,
         }
+        if scoop_audit_payload is not None:
+            state._scoop_audit = scoop_audit_payload
         state = record_attempt(
             state,
             statement=args.claim,
@@ -947,6 +1021,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     """Build the CLI with working defaults and an injectable handler override seam."""
     defaults: dict[str, CommandHandler] = {
         "search": _search,
+        "scoop-scan": _scoop_scan,
         "fetch": _fetch,
         "extract": _extract,
         "audit": _audit,
@@ -977,6 +1052,10 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     search.add_argument("--output-root", default="runs")
     search.add_argument("--reviews-only", action="store_true",
                          help="restrict results to review/perspective/outlook-style publications")
+    search.add_argument("--include-preprints", dest="include_preprints", action="store_true", default=True,
+                        help="include arXiv and Crossref posted-content preprints (default)")
+    search.add_argument("--no-include-preprints", dest="include_preprints", action="store_false",
+                        help="exclude preprint records")
     search.set_defaults(handler=defaults["search"])
 
     fetch = subparsers.add_parser("fetch", help="retrieve an article and its supplementary information")
@@ -1034,6 +1113,20 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     verify.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/gap_report.json")
     verify.set_defaults(handler=defaults["verify-gaps"])
 
+    scoop = subparsers.add_parser(
+        "scoop-scan", help="run wide-net multi-database and Top-K full-text novelty screening"
+    )
+    scoop.add_argument("--state", required=True, help="hypothesis loop state JSON")
+    scoop.add_argument("--hypothesis-id", required=True)
+    scoop.add_argument("--claim", required=True)
+    scoop.add_argument("--mechanism", required=True)
+    scoop.add_argument("--target-system", required=True)
+    scoop.add_argument("--limit-per-query", type=int, default=25)
+    scoop.add_argument("--top-k", type=int, default=10)
+    scoop.add_argument("--output", help="output scoop_audit.json path")
+    scoop.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
+    scoop.set_defaults(handler=defaults["scoop-scan"])
+
     loop = subparsers.add_parser("loop", help="initialize and submit autonomous hypothesis iterations")
     loop_actions = loop.add_subparsers(dest="loop_action", required=True)
     loop_init = loop_actions.add_parser("init", help="initialize loops for verified UNRESOLVED problems")
@@ -1047,6 +1140,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     loop_submit.add_argument("--claim", required=True)
     loop_submit.add_argument("--mechanism", required=True)
     loop_submit.add_argument("--target-system", required=True)
+    loop_submit.add_argument("--scoop-audit", help="scoop-scan JSON audit for this hypothesis")
     loop_submit.add_argument(
         "--extracted-paper", action="append", default=[],
         help="local ExtractedPaper JSON for hypothesis provenance; repeat for multiple papers",
