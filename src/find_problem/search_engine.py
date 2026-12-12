@@ -22,6 +22,7 @@ PUBMED_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 PUBMED_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 EUROPE_PMC_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+ARXIV_API_URL = "https://export.arxiv.org/api/query"
 
 _REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
 
@@ -43,6 +44,8 @@ def normalize_doi(value: Any) -> str:
     doi = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi, flags=re.I)
     doi = doi.split("#", 1)[0].split("?", 1)[0].strip()
     doi = doi.strip(" \t\r\n<>[](){}.,;")
+    if doi.casefold() == NOT_REPORTED.casefold():
+        return ""
     return doi.lower()
 
 
@@ -180,12 +183,15 @@ class SearchEngine:
         return records
 
     def _crossref(self, query: str, year_from: int | None,
-                  year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
+                  year_to: int | None, limit: int, reviews_only: bool = False,
+                  preprints_only: bool = False) -> list[PaperRecord]:
         filters = []
         if year_from is not None:
             filters.append(f"from-pub-date:{int(year_from)}")
         if year_to is not None:
             filters.append(f"until-pub-date:{int(year_to)}")
+        if preprints_only:
+            filters.append("type:posted-content")
         params: dict[str, Any] = {"query.bibliographic": query, "rows": min(limit, 1000)}
         if filters:
             params["filter"] = ",".join(filters)
@@ -197,6 +203,22 @@ class SearchEngine:
                 continue
             if reviews_only and not _is_review_like(item.get("type"), title):
                 continue
+            is_preprint = str(item.get("type") or "").lower() == "posted-content"
+            publisher = _as_text(item.get("publisher"))
+            venue = _as_text((item.get("container-title") or [None])[0])
+            institution = item.get("institution")
+            if isinstance(institution, list) and institution:
+                institution = institution[0]
+            if isinstance(institution, Mapping):
+                institution = institution.get("name")
+            institution_name = _as_text(institution)
+            preprint_source = next(
+                (value for value in (venue, institution_name, publisher) if value != NOT_REPORTED),
+                "posted-content",
+            )
+            source_name = "Crossref"
+            if is_preprint:
+                source_name = "Crossref:" + preprint_source
             authors = []
             for author in item.get("author") or []:
                 name = " ".join(str(author.get(k, "")).strip() for k in ("given", "family")).strip()
@@ -217,7 +239,7 @@ class SearchEngine:
                 journal=_as_text((item.get("container-title") or [None])[0]),
                 year=_year(pub_date.get("date-parts", [[None]])[0]),
                 abstract=_as_text(item.get("abstract")), urls=_list_or_not_reported(links),
-                open_access_pdf=pdf, source="Crossref",
+                open_access_pdf=pdf, source=source_name, is_preprint=is_preprint,
             ))
         return records
 
@@ -307,6 +329,52 @@ class SearchEngine:
             ))
         return records
 
+    def _arxiv(self, query: str, limit: int) -> list[PaperRecord]:
+        """Query the arXiv Atom API and preserve the preprint identity."""
+        stop_words = {"and", "or", "the", "for", "with", "from", "via", "using", "based", "all"}
+        terms = list(dict.fromkeys(
+            token for token in re.findall(r"[A-Za-z0-9]+", query)
+            if len(token) > 2 and not token.isdigit() and token.casefold() not in stop_words
+        ))[:12]
+        if not terms:
+            raise ValueError("arXiv query contains no searchable terms")
+        arxiv_query = " OR ".join(f"all:{term}" for term in terms)
+        response = self.session.get(
+            ARXIV_API_URL,
+            params={"search_query": arxiv_query, "start": 0, "max_results": min(limit, 100)},
+            headers={"User-Agent": "find-problem/0.1 (scholarly discovery)"},
+            timeout=self.timeout,
+        )
+        if int(response.status_code) != 200:
+            raise RuntimeError(f"arXiv HTTP {response.status_code}")
+        body = getattr(response, "content", b"") or str(getattr(response, "text", "")).encode("utf-8")
+        root = ET.fromstring(body)
+        ns = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+        records: list[PaperRecord] = []
+        for entry in root.findall("atom:entry", ns):
+            title = _as_text(entry.findtext("atom:title", default="", namespaces=ns))
+            if title == NOT_REPORTED:
+                continue
+            abstract = _as_text(entry.findtext("atom:summary", default="", namespaces=ns))
+            landing = (entry.findtext("atom:id", default="", namespaces=ns) or "").strip()
+            pdf_url = landing.replace("/abs/", "/pdf/") + ".pdf" if "/abs/" in landing else NOT_REPORTED
+            doi = normalize_doi(entry.findtext("arxiv:doi", default="", namespaces=ns))
+            published = entry.findtext("atom:published", default="", namespaces=ns)
+            authors = [
+                _as_text(node.findtext("atom:name", default="", namespaces=ns))
+                for node in entry.findall("atom:author", ns)
+            ]
+            authors = [name for name in authors if name != NOT_REPORTED]
+            urls = [url for url in (landing, pdf_url) if url and url != NOT_REPORTED]
+            records.append(PaperRecord(
+                doi=doi or NOT_REPORTED, title=title,
+                authors=_list_or_not_reported(authors), journal="arXiv",
+                year=_year(published), abstract=abstract,
+                urls=_list_or_not_reported(urls), open_access_pdf=pdf_url,
+                source="arXiv", is_preprint=True,
+            ))
+        return records
+
     def _semantic_scholar(self, query: str, limit: int) -> list[PaperRecord]:
         api_key = self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY")
         if not api_key:
@@ -361,6 +429,7 @@ class SearchEngine:
                     + [part for part in str(incoming.source).split(";") if part and part != NOT_REPORTED]
                 ))
                 current.source = ";".join(sources) if sources else NOT_REPORTED
+                current.is_preprint = bool(current.is_preprint or incoming.is_preprint)
             final_doi = normalize_doi(merged[index].doi)
             final_title = normalize_title(merged[index].title)
             if final_doi:
@@ -384,6 +453,7 @@ class SearchEngine:
         run_id: str | None = None,
         output_root: str | Path | None = None,
         reviews_only: bool = False,
+        include_preprints: bool = True,
     ) -> list[PaperRecord]:
         """Search all enabled metadata APIs, deduplicate, and save runs/<run_id>/search_results.json."""
         if not isinstance(query, str) or not query.strip():
@@ -401,6 +471,13 @@ class SearchEngine:
             ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only)),
             ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only)),
         ]
+        if include_preprints:
+            providers.extend([
+                ("CrossrefPreprints", lambda: self._crossref(
+                    query, year_from, year_to, max_results, reviews_only, preprints_only=True
+                )),
+                ("arXiv", lambda: self._arxiv(query, max_results)),
+            ])
         if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
             providers.append(("SemanticScholar", lambda: (
                 [record for record in self._semantic_scholar(query, max_results)
@@ -425,7 +502,7 @@ class SearchEngine:
                     continue
                 if year_to is not None and record.year > year_to:
                     continue
-            if journal_norm and journal_norm not in normalize_title(record.journal):
+            if journal_norm and not record.is_preprint and journal_norm not in normalize_title(record.journal):
                 continue
             filtered.append(record)
         filtered = filtered[:max_results]
@@ -436,7 +513,7 @@ class SearchEngine:
             "run_id": run_id,
             "query": query,
             "filters": {"year_from": year_from, "year_to": year_to, "journal": journal,
-                        "reviews_only": reviews_only},
+                        "reviews_only": reviews_only, "include_preprints": include_preprints},
             "providers": [name for name, _ in providers],
             "provider_errors": self.last_errors,
             "result_count": len(filtered),

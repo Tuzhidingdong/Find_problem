@@ -266,25 +266,37 @@ hypothesis or ask the user to invent replacement mechanisms.
    `status = ITERATING`, empty `attempts`, and empty `banned_directions`.
 2. Autonomously propose a concrete candidate hypothesis and record a one-based
    `attempt_index`, `hypothesis_id`, statement, mechanism summary, and target system in a
-   `HypothesisAttempt`. Then run it through the unchanged Step 2–6 checks in order.
-3. A candidate becomes a survivor only after it passes the quantitative pre-check, system
+   `HypothesisAttempt`.
+3. **Before every new hypothesis is submitted**, execute
+   `find-problem scoop-scan --state <loop.json> --hypothesis-id <id> --claim "<claim>" --mechanism "<mechanism>" --target-system "<system>"`.
+   Run at least four independent, mechanism-directed query families across OpenAlex,
+   Crossref posted-content (ChemRxiv, bioRxiv, and Research Square where indexed), arXiv,
+   and enabled scholarly indexes. Retain executed queries, screened-candidate counts, and
+   preprint counts in `scoop_audit.json`.
+4. Rank the broad recall set and attempt full-text retrieval for every Top-K nearest competitor.
+   Compare each accessible full text with the exact causal mechanism and predicted observations.
+   Record per-paper `overlap_summary` and `key_difference`; list every inaccessible or
+   extraction-failed DOI in `blind_spot_dois`. An access failure is never clean negative evidence.
+   Pass the record to `loop submit --scoop-audit <scoop_audit.json>`. High-confidence survival
+   is rejected when no query was executed or no query independently relates to the mechanism.
+5. A candidate becomes a survivor only after it passes the quantitative pre-check, system
    irreplaceability check, all four adversarial-search tracks, all three finalist gates, and the
    fail-closed provenance gate. Set the loop to `SURVIVED`, record its
    `finalist_hypothesis_id`, and stop iterating that problem.
-4. If any stage rejects, falsifies, scoops, or blocks the candidate from promotion, record the
+6. If any stage rejects, falsifies, scoops, or blocks the candidate from promotion, record the
    attempt's `verdict`, `kill_stage`, `kill_reason`, and `audit_report_path`. Add the
    specific failed mechanistic direction and its reason to `banned_directions` before generating
    another candidate. Do not retry the same mechanism with cosmetic wording, renamed terminology,
    or parameter-only changes; the next attempt must use a genuinely different causal/mechanistic
    path and must be checked against the banned list.
-5. A `BLOCKED` gate is an operational exclusion for this run, not scientific proof that the
+7. A `BLOCKED` gate is an operational exclusion for this run, not scientific proof that the
    mechanism is false. Record the access/evidence failure explicitly in the kill reason and
    banned-direction entry so the same uncheckable route is not silently retried; it may be
    reconsidered only when the blocking evidence becomes accessible.
-6. Continue until one candidate is `SURVIVED` or the number of attempts reaches
+8. Continue until one candidate is `SURVIVED` or the number of attempts reaches
    `max_attempts`. If all allowed attempts are eliminated or blocked, set status to
    `EXHAUSTED`; do not silently increase the attempt budget or lower a gate.
-7. A problem marked `SOLVED` or `BLOCKED_ACCESS` never enters this loop. A
+9. A problem marked `SOLVED` or `BLOCKED_ACCESS` never enters this loop. A
    `PARTIALLY_SOLVED` problem must first be narrowed to a well-defined residual gap and pass
    Step 1B as `UNRESOLVED`.
 

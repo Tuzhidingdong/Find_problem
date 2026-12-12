@@ -81,6 +81,7 @@ def test_doi_and_title_normalization():
     assert normalize_doi(" https://doi.org/10.1234/ABC.Def?src=x ") == "10.1234/abc.def"
     assert normalize_doi("DOI: 10.1234/ABC.Def.") == "10.1234/abc.def"
     assert normalize_title("A Study:  Crystal-growth & Kinetics!") == "a study crystal growth kinetics"
+    assert normalize_doi("NOT_REPORTED") == ""
 
 
 def test_openalex_crossref_deduplicate_and_persist_results(tmp_path):
@@ -142,6 +143,14 @@ def test_search_deduplicates_by_normalized_title_when_doi_is_missing():
     assert merged[0].source == "OpenAlex;Crossref"
 
 
+def test_search_does_not_collapse_distinct_records_without_dois():
+    merged = SearchEngine._merge_records([
+        PaperRecord(title="A distinct first result"),
+        PaperRecord(title="A distinct second result"),
+    ])
+    assert len(merged) == 2
+
+
 def test_search_year_and_journal_filters_are_applied(tmp_path):
     def handler(url, kwargs):
         if "openalex" in url:
@@ -186,7 +195,10 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
         FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"}),
     ])
     vpn = FakeVPN(vpn_http, events=timeline)
-    fetcher = LiteratureFetcher(session=oa, vpn_session=vpn, min_pdf_bytes=100)
+    fetcher = LiteratureFetcher(
+        config={"vpn": {"quota_file": str(tmp_path / "isolated-vpn-quota.json")}},
+        session=oa, vpn_session=vpn, min_pdf_bytes=100,
+    )
     paper = PaperRecord(doi="10.1021/example", open_access_pdf="https://oa.test/article.pdf")
 
     result = fetcher.fetch("10.1021/example", tmp_path, paper=paper, include_si=False)
