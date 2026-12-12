@@ -114,6 +114,11 @@ def parse_subpanels_from_caption(
 
 
 def _bbox(value: Any) -> list[float]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = None
     if isinstance(value, (list, tuple)) and len(value) == 4:
         try:
             return [round(float(item), 2) for item in value]
