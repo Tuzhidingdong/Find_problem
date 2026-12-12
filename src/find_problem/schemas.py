@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from enum import Enum
 from typing import Any
 
@@ -87,7 +87,8 @@ class PaperRecord:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "PaperRecord":
-        return cls(**data)
+        declared = {item.name for item in fields(cls) if item.init}
+        return cls(**{key: value for key, value in data.items() if key in declared})
 
 
 @dataclass
@@ -117,7 +118,8 @@ class FetchResult:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "FetchResult":
-        return cls(**data)
+        declared = {item.name for item in fields(cls) if item.init}
+        return cls(**{key: value for key, value in data.items() if key in declared})
 
 
 @dataclass(frozen=True)

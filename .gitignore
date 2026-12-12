@@ -40,3 +40,6 @@ venv/
 ENV/
 .DS_Store
 Thumbs.db
+
+# Local source/provider configuration
+config/sources.yaml

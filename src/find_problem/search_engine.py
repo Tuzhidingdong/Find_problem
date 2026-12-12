@@ -446,6 +446,20 @@ class SearchEngine:
         temporary = target.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(target)
+
+        history_record = {
+            "run_id": run_id,
+            "queried_at": datetime.now(timezone.utc).isoformat(),
+            "query": query,
+            "filters": payload["filters"],
+            "result_dois": [
+                paper.doi for paper in filtered
+                if paper.doi and paper.doi != NOT_REPORTED
+            ],
+        }
+        history_path = run_dir / "search_history.jsonl"
+        with history_path.open("a", encoding="utf-8", newline="\n") as history_file:
+            history_file.write(json.dumps(history_record, ensure_ascii=False) + "\n")
         return filtered
 
 
