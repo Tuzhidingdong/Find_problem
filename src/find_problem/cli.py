@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps")
+COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -413,6 +413,9 @@ def _mine_reviews(args: argparse.Namespace) -> int:
             "review_year": review_year,
             "problem_count": len(problems),
             "problems": [item.to_dict() for item in problems],
+            # Keep the source paper alongside mined problems so later gates can verify
+            # original review excerpts without trusting detached LLM-provided metadata.
+            "review_paper": paper.to_dict(),
         })
         print(json.dumps({
             "review_doi": paper.doi,
@@ -490,6 +493,10 @@ def _verify_gaps(args: argparse.Namespace) -> int:
             "run_id": run_id,
             "mode": "evaluation" if evaluate_now else "query_plan",
             "query_plan": query_plan,
+            "problems": [problem.to_dict() for problem in problems],
+            "review_paper": payload.get("review_paper") if isinstance(payload, dict) else None,
+            "recent_papers": [paper.to_dict() for paper in recent_papers],
+            "fetch_results": [item.to_dict() for item in fetch_results],
         }
         if evaluate_now:
             report["results"] = [
@@ -515,6 +522,238 @@ def _verify_gaps(args: argparse.Namespace) -> int:
     except Exception as exc:
         print(f"verify-gaps: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
+
+
+
+def _read_json_file(path_value: str | Path) -> Any:
+    path = Path(path_value).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"JSON input not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _json_rows(payload: Any, *keys: str) -> list[Any]:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in keys:
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+def _loop_init(args: argparse.Namespace) -> int:
+    """Initialize one persisted loop for every fully verified UNRESOLVED gap."""
+    try:
+        from find_problem.hypothesis_loop import init_loop, save_loop_state
+        from find_problem.provenance_gate import verify_open_problem
+        from find_problem.schemas import (
+            ExtractedPaper, FetchResult, GapCheckResult, OpenProblem, ResolutionStatus,
+        )
+
+        gap_payload = _read_json_file(args.gap_report)
+        if not isinstance(gap_payload, dict):
+            raise ValueError("gap report must be a JSON object")
+        if gap_payload.get("mode") != "evaluation":
+            raise ValueError("gap report must contain evaluated latest-literature results; query_plan is not sufficient")
+        problem_rows = _json_rows(gap_payload, "problems", "open_problems")
+        result_rows = _json_rows(gap_payload, "results", "gap_checks")
+        if not problem_rows or not result_rows:
+            raise ValueError("gap report must include both original problems and evaluated results")
+        problems = [OpenProblem.from_dict(row) for row in problem_rows]
+        results = {row.get("problem_id"): GapCheckResult.from_dict(row) for row in result_rows}
+        review_data = gap_payload.get("review_paper")
+        if review_data is None:
+            candidate = Path(args.gap_report).expanduser().parent / "review_paper.json"
+            if candidate.is_file():
+                review_data = _read_json_file(candidate)
+        review_paper = ExtractedPaper.from_dict(review_data) if isinstance(review_data, dict) else None
+        recent_papers = [
+            ExtractedPaper.from_dict(row)
+            for row in _json_rows(gap_payload, "recent_papers")
+        ]
+        fetch_results = [
+            FetchResult.from_dict(row)
+            for row in _json_rows(gap_payload, "fetch_results")
+        ]
+
+        output_dir = Path(args.output_dir).expanduser()
+        initialized: list[str] = []
+        rejected: dict[str, list[str]] = {}
+        for problem in problems:
+            result = results.get(problem.problem_id)
+            if result is None or result.status is not ResolutionStatus.UNRESOLVED:
+                continue
+            gate = verify_open_problem(
+                problem, result, review_paper, recent_papers, fetch_results,
+            )
+            if not gate.passed:
+                rejected[problem.problem_id] = [item.code for item in gate.violations]
+                continue
+            state_path = output_dir / f"{_safe_stem(problem.problem_id)}.loop.json"
+            state = init_loop(problem, max_attempts=args.max_attempts, state_path=state_path)
+            state._gap_check_result = result.to_dict()
+            state._review_paper = review_paper.to_dict()
+            state._recent_papers = [paper.to_dict() for paper in recent_papers]
+            state._fetch_results = [item.to_dict() for item in fetch_results]
+            save_loop_state(state, state_path)
+            initialized.append(str(state_path))
+
+        print(json.dumps({
+            "initialized_count": len(initialized),
+            "initialized_states": initialized,
+            "rejected_problems": rejected,
+            "skipped_non_unresolved": [
+                problem.problem_id for problem in problems
+                if problem.problem_id not in results
+                or results[problem.problem_id].status is not ResolutionStatus.UNRESOLVED
+            ],
+        }, ensure_ascii=False, indent=2))
+        # Fail visibly when no candidate could be admitted; do not create empty loops.
+        return 0 if initialized else 1
+    except Exception as exc:
+        print(f"loop init: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _loop_submit(args: argparse.Namespace) -> int:
+    """Run the four-vector audit and both provenance gates, then persist one attempt."""
+    try:
+        from find_problem.falsification_engine import run_falsification_audit
+        from find_problem.hypothesis_loop import (
+            build_next_hypothesis_prompt, load_loop_state, record_attempt,
+        )
+        from find_problem.provenance_gate import (
+            _merge_gate_reports, verify_hypothesis_evidence, verify_open_problem,
+        )
+        from find_problem.schemas import ExtractedPaper
+
+        state = load_loop_state(args.state)
+        candidate_data = _read_json_file(args.extracted_paper)
+        candidate_paper = ExtractedPaper.from_dict(candidate_data)
+        raw_findings = _read_json_file(args.findings) if args.findings else {}
+        findings_payload = raw_findings if isinstance(raw_findings, dict) else {}
+        findings = findings_payload.get("findings", findings_payload)
+        if not isinstance(findings, dict):
+            raise ValueError("--findings must contain a findings mapping keyed by the four attack vectors")
+
+        raw_scores = _read_json_file(args.gate_scores) if args.gate_scores else {}
+        score_payload = raw_scores if isinstance(raw_scores, dict) else {}
+        scores = score_payload.get("scores", score_payload)
+        if not isinstance(scores, dict):
+            raise ValueError("--gate-scores must contain a score mapping")
+        matrix = run_falsification_audit(
+            args.claim,
+            args.target_system,
+            findings=findings,
+            gate_scores=scores,
+            gate_rationales=score_payload.get("rationales", {}),
+            gate_evidence=score_payload.get("evidence", {}),
+        )
+        audit_result = matrix.to_dict()
+        physical_precheck = (
+            findings_payload.get("physical_precheck")
+            or score_payload.get("physical_precheck")
+        )
+        prediction = (
+            findings_payload.get("falsifiable_experimental_prediction")
+            or findings_payload.get("experimental_prediction")
+            or score_payload.get("falsifiable_experimental_prediction")
+        )
+        if physical_precheck is not None:
+            audit_result["physical_precheck"] = physical_precheck
+            audit_result["physical_precheck_summary"] = physical_precheck
+            if isinstance(physical_precheck, dict) and physical_precheck.get("passed") is False:
+                audit_result["overall_survives"] = False
+        if prediction is not None:
+            audit_result["falsifiable_experimental_prediction"] = prediction
+
+        review_gate = verify_open_problem(
+            state.open_problem,
+            getattr(state, "_gap_check_result", None),
+            getattr(state, "_review_paper", None),
+            getattr(state, "_recent_papers", []),
+            getattr(state, "_fetch_results", []),
+        )
+        hypothesis_gate = verify_hypothesis_evidence(
+            findings, [candidate_paper],
+        )
+        combined_gate = _merge_gate_reports([review_gate, hypothesis_gate])
+        provenance_report = combined_gate.to_dict()
+        audit_result["provenance_report"] = provenance_report
+        audit_result["provenance_gate"] = provenance_report
+        audit_result["overall_survives"] = (
+            audit_result.get("overall_survives") is True and combined_gate.passed
+        )
+
+        state._pending_attempt_details = {
+            "hypothesis_id": args.hypothesis_id,
+            "physical_precheck": physical_precheck,
+            "physical_precheck_summary": physical_precheck,
+            "experimental_prediction": prediction,
+            "provenance_report": provenance_report,
+            "audit_report_path": None,
+        }
+        state = record_attempt(
+            state,
+            statement=args.claim,
+            mechanism_summary=args.mechanism,
+            target_system=args.target_system,
+            audit_result=audit_result,
+            provenance_passed=combined_gate.passed,
+        )
+        response = {
+            "problem_id": state.problem_id,
+            "hypothesis_id": args.hypothesis_id,
+            "attempt_count": len(state.attempts),
+            "status": state.status.value,
+            "finalist_hypothesis_id": state.finalist_hypothesis_id,
+            "kill_stage": state.attempts[-1].kill_stage,
+            "kill_reason": state.attempts[-1].kill_reason,
+            "provenance_passed": combined_gate.passed,
+        }
+        if state.status.value == "ITERATING":
+            response["next_prompt"] = build_next_hypothesis_prompt(state)
+        print(json.dumps(response, ensure_ascii=False, indent=2))
+        return 0 if state.status.value == "SURVIVED" else 1
+    except Exception as exc:
+        print(f"loop submit: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _report(args: argparse.Namespace) -> int:
+    """Render all loop states, promoting only verified survivors."""
+    try:
+        from find_problem.hypothesis_loop import load_loop_state, render_final_report
+
+        loops_dir = Path(args.loops_dir).expanduser()
+        if not loops_dir.is_dir():
+            raise FileNotFoundError(f"loops directory not found: {loops_dir}")
+        states = [
+            load_loop_state(path)
+            for path in sorted(loops_dir.glob("*.loop.json"))
+        ]
+        report = render_final_report(states)
+        output = Path(args.output).expanduser()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_suffix(output.suffix + ".tmp")
+        temporary.write_text(report, encoding="utf-8")
+        temporary.replace(output)
+        print(json.dumps({
+            "loop_count": len(states),
+            "finalist_count": sum(state.status.value == "SURVIVED" for state in states),
+            "output_file": str(output),
+            "no_finalist": "**NO_FINALIST**" in report,
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"report: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _loop_dispatch(args: argparse.Namespace) -> int:
+    return int(args.loop_handler(args))
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -625,6 +864,10 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         "doctor": _doctor,
         "mine-reviews": _mine_reviews,
         "verify-gaps": _verify_gaps,
+        "loop": _loop_dispatch,
+        "loop-init": _loop_init,
+        "loop-submit": _loop_submit,
+        "report": _report,
     }
     defaults.update(dict(handlers or {}))
 
@@ -698,6 +941,30 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     verify.add_argument("--run-id", help="run directory with extracted later papers and fetch outcomes")
     verify.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/gap_report.json")
     verify.set_defaults(handler=defaults["verify-gaps"])
+
+    loop = subparsers.add_parser("loop", help="initialize and submit autonomous hypothesis iterations")
+    loop_actions = loop.add_subparsers(dest="loop_action", required=True)
+    loop_init = loop_actions.add_parser("init", help="initialize loops for verified UNRESOLVED problems")
+    loop_init.add_argument("--gap-report", required=True, help="evaluated gap_report.json with source artifacts")
+    loop_init.add_argument("--output-dir", default="runs/loops")
+    loop_init.add_argument("--max-attempts", type=int, default=3)
+    loop_init.set_defaults(loop_handler=defaults["loop-init"])
+    loop_submit = loop_actions.add_parser("submit", help="screen and persist one hypothesis attempt")
+    loop_submit.add_argument("--state", required=True, help="hypothesis loop state JSON")
+    loop_submit.add_argument("--hypothesis-id", required=True)
+    loop_submit.add_argument("--claim", required=True)
+    loop_submit.add_argument("--mechanism", required=True)
+    loop_submit.add_argument("--target-system", required=True)
+    loop_submit.add_argument("--extracted-paper", required=True, help="local ExtractedPaper JSON for hypothesis provenance")
+    loop_submit.add_argument("--findings", help="four-vector findings JSON")
+    loop_submit.add_argument("--gate-scores", help="three finalist gate scores and evidence JSON")
+    loop_submit.set_defaults(loop_handler=defaults["loop-submit"])
+    loop.set_defaults(handler=defaults["loop"])
+
+    report_parser = subparsers.add_parser("report", help="render survivor-only final hypothesis report")
+    report_parser.add_argument("--loops-dir", required=True)
+    report_parser.add_argument("--output", required=True)
+    report_parser.set_defaults(handler=defaults["report"])
 
     doctor = subparsers.add_parser("doctor", help="check local runtime and UCAS WebVPN readiness")
     doctor.add_argument("--config", help="optional source config YAML path")
