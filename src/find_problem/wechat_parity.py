@@ -386,6 +386,7 @@ def export_wechat_bundle(
     abstract_parts: list[str] = []
     for kind, text, heading in parser.blocks:
         if kind == "heading":
+            markdown_blocks.append(text)
             if _SECTION_RE.match(text):
                 current = {"title": text, "paragraphs": []}
                 sections.append(current)
@@ -440,10 +441,7 @@ def export_wechat_bundle(
         })
         markdown_blocks.extend(parser.si_links)
 
-    word_count = sum(
-        len(paragraph.split())
-        for section in sections for paragraph in section["paragraphs"]
-    )
+    word_count = sum(len(block.split()) for block in markdown_blocks)
     resolved_meta["title"] = title or resolved_meta["title"]
     resolved_meta["total_words"] = word_count
     bundle = {
