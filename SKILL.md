@@ -8,8 +8,11 @@ evidence as supportive evidence.
 
 Maintain a structured record for each candidate containing:
 
-- `hypothesis_id` and a concise hypothesis statement;
-- the original anomaly and its observed conditions;
+- `problem_id`, the review-derived open-problem statement, field context, review DOI/year, exact
+  source excerpt, and Step 1B resolution status;
+- the latest-literature search window, checked DOIs, answer summary, and provenance;
+- `hypothesis_id` and a concise hypothesis statement for every attempted direction;
+- the relevant problem context and any observed anomaly/conditions used by the later physical checks;
 - order-of-magnitude and timescale calculations, assumptions, units, and source provenance;
 - the system-specific features claimed to be indispensable;
 - the four mandatory counter-evidence search tracks and their outcomes;
@@ -68,17 +71,59 @@ hypothesis.
    sources explicitly use zero sentinels for inapplicable PDF page number and render DPI;
    these are not claims of PDF pagination.
 
-## Step 1 — Anomaly-First (mandatory entry gate)
+## Step 1 — Review-First Problem Intake & Latest-Literature Gap Verification
 
-1. Begin with a specific experimental contradiction, unexplained observation, reproducibility
-   failure, boundary-condition surprise, or order-of-magnitude theory/experiment mismatch.
-2. Record what was measured, under which conditions, what the prevailing model predicts, and the
-   direction and scale of the discrepancy.
-3. Identify the primary paper(s) and the exact section and figure/table that establish the
-   observation. Preserve the DOI.
-4. Reject generic topic prompts, fashionable keywords, broad unmet-needs claims, and mechanism
-   brainstorming that is not anchored to a documented anomaly.
-5. If no traceable anomaly can be stated, stop. Return `NO_QUALIFYING_ANOMALY`; do not invent one.
+This is a mandatory two-phase entry gate. Do not brainstorm mechanisms or start hypothesis
+screening until a candidate has passed both phases.
+
+### Step 1A — Review-First (authoritative review intake)
+
+1. Search for and read authoritative, field-defining review articles published within the most
+   recent **2–3 years**. Prefer high-quality reviews in reputable journals or authoritative
+   disciplinary venues; record the search date and explain the authority/relevance of each review.
+2. Extract only problems that the review itself explicitly identifies as unresolved, open,
+   outstanding, or a major limitation requiring further research. Do not turn generic future-work
+   boilerplate, your own speculation, or a review author's unsupported implication into an open
+   problem.
+3. Create one candidate record per distinct problem. Every record MUST include:
+   - a stable `problem_id` and a precise, self-contained problem statement;
+   - `field_context` explaining the field and the scope in which the gap applies;
+   - the review DOI and publication year;
+   - provenance identifying the exact review DOI and section/subsection;
+   - a verbatim `source_excerpt` from that section that explicitly establishes the open problem.
+4. Preserve the exact wording of the excerpt, including qualifiers and scope. Do not fabricate
+   quotations, section names, DOI values, or publication years. If the review cannot be read or
+   its section cannot be verified, do not create a review-backed `OpenProblem` from a search
+   snippet or abstract alone; mark the intake blocked and report the access boundary.
+5. Keep separate statements separate when they have different physical premises or answerability.
+   Merge duplicates only when their scope and underlying question are demonstrably the same.
+
+### Step 1B — Latest-Literature Gap Verification
+
+For every Step 1A candidate, search the literature published **after that review's publication**
+through the current search date. The verification window must be explicit and recorded in
+`search_window`; record every inspected DOI in `checked_dois` and attach provenance to the
+evidence used for the decision.
+
+Assign exactly one `ResolutionStatus`:
+
+- `SOLVED`: post-review literature provides a clear, evidence-backed answer to the stated
+  question. Record the decisive DOI(s) and answer summary, then remove the problem from the
+  hypothesis pipeline.
+- `PARTIALLY_SOLVED`: later work answers a material part of the question but leaves a narrower
+  residue. State what is answered and what remains open. Refine the residual question into a
+  separately scoped problem and repeat Step 1B; do not treat the original broad question as
+  `UNRESOLVED`.
+- `BLOCKED_ACCESS`: access, authentication, network, or document-rendering failure prevents
+  inspection of decisive post-review work. Fail closed: do not infer that the question remains
+  open, and do not send it to hypothesis generation until the evidence can be checked.
+- `UNRESOLVED`: the relevant post-review literature has been inspected sufficiently and no
+  satisfactory answer to the stated question is found. Record the searched databases/terms,
+  search date, checked DOIs, access limits, and why the inspected evidence does not resolve it.
+
+A search result, title, abstract, citation count, or inaccessible full text is not proof that a
+problem is solved or unresolved. Distinguish an inspected negative result from missing access.
+Only verified `UNRESOLVED` problems may enter Step 2 and the Hypothesis Iteration Loop.
 
 ## Step 2 — Order-of-Magnitude & Timescale Pre-Check (mandatory physics gate)
 
@@ -187,10 +232,50 @@ mandatory search tracks and must not be `FALSIFIED` or `SCOOPED`.
 7. When a required provenance field or decisive source is absent, fail closed: downgrade the claim
    to unverified, block the affected gate, and do not promote the candidate.
 
+## Hypothesis Iteration Loop (mandatory for every UNRESOLVED problem)
+
+Run an independent, bounded loop for each problem whose Step 1B status is `UNRESOLVED`.
+The execution Agent owns candidate generation and iteration; do not stop after the first failed
+hypothesis or ask the user to invent replacement mechanisms.
+
+1. Initialize `HypothesisLoopState` with the problem's `OpenProblem`, `max_attempts = 3`,
+   `status = ITERATING`, empty `attempts`, and empty `banned_directions`.
+2. Autonomously propose a concrete candidate hypothesis and record a one-based
+   `attempt_index`, `hypothesis_id`, statement, mechanism summary, and target system in a
+   `HypothesisAttempt`. Then run it through the unchanged Step 2–6 checks in order.
+3. A candidate becomes a survivor only after it passes the quantitative pre-check, system
+   irreplaceability check, all four adversarial-search tracks, all three finalist gates, and the
+   fail-closed provenance gate. Set the loop to `SURVIVED`, record its
+   `finalist_hypothesis_id`, and stop iterating that problem.
+4. If any stage rejects, falsifies, scoops, or blocks the candidate from promotion, record the
+   attempt's `verdict`, `kill_stage`, `kill_reason`, and `audit_report_path`. Add the
+   specific failed mechanistic direction and its reason to `banned_directions` before generating
+   another candidate. Do not retry the same mechanism with cosmetic wording, renamed terminology,
+   or parameter-only changes; the next attempt must use a genuinely different causal/mechanistic
+   path and must be checked against the banned list.
+5. A `BLOCKED` gate is an operational exclusion for this run, not scientific proof that the
+   mechanism is false. Record the access/evidence failure explicitly in the kill reason and
+   banned-direction entry so the same uncheckable route is not silently retried; it may be
+   reconsidered only when the blocking evidence becomes accessible.
+6. Continue until one candidate is `SURVIVED` or the number of attempts reaches
+   `max_attempts`. If all allowed attempts are eliminated or blocked, set status to
+   `EXHAUSTED`; do not silently increase the attempt budget or lower a gate.
+7. A problem marked `SOLVED` or `BLOCKED_ACCESS` never enters this loop. A
+   `PARTIALLY_SOLVED` problem must first be narrowed to a well-defined residual gap and pass
+   Step 1B as `UNRESOLVED`.
+
+The final user-facing report MUST present only hypotheses whose loop status is `SURVIVED`.
+Include at most a minimal aggregate elimination summary (for example, attempts screened and
+counts by rejection stage/verdict); do not expose a long catalogue of failed candidate mechanisms.
+If every loop is `EXHAUSTED`, state plainly that no hypothesis survived the required checks.
+Do not promote an `ITERATING`, `EXHAUSTED`, `BLOCKED_ACCESS`, or otherwise unverified candidate.
+
 ## Completion report
 
-Return (a) the anomaly statement, (b) pre-check calculations and unresolved inputs, (c) system
-irreplaceability result, (d) the four adversarial-search track results, (e) three finalist-gate
-statuses, (f) candidate verdict (`CONFIRMED`, `FALSIFIED`, `SCOOPED`, or `OPEN`), and (g) provenance
-for every claim. If no candidate passes every gate, report **no finalist** rather than relaxing
+Return (a) each surviving `OpenProblem` and its review provenance, (b) its latest-literature
+verification summary, (c) the surviving hypothesis with the Step 2–6 calculations, system
+irreplaceability result, four adversarial-search tracks, three finalist-gate statuses, and full
+claim provenance, and (d) a minimal aggregate count of eliminated attempts by stage/verdict.
+Show only `SURVIVED` hypotheses, not failed candidate details. If no loop survives, report
+**no surviving hypothesis** (and whether the attempt budget was exhausted) rather than relaxing
 the protocol.

@@ -6,6 +6,12 @@ from find_problem.cli import COMMAND_NAMES, build_parser, main
 from find_problem.schemas import (
     ExtractedPaper,
     FetchResult,
+    GapCheckResult,
+    HypothesisAttempt,
+    HypothesisLoopState,
+    LoopStatus,
+    OpenProblem,
+    ResolutionStatus,
     FalsificationItem,
     FalsificationVerdict,
     FigureTableRecord,
@@ -127,3 +133,160 @@ def test_doctor_checks_explicit_config_path(tmp_path, capsys):
     missing = tmp_path / "missing.yaml"
     assert main(["doctor", "--config", str(missing)]) == 1
     assert "config file not found" in capsys.readouterr().err
+
+
+def sample_open_problem():
+    return OpenProblem(
+        problem_id="P-001",
+        statement="What controls the transition under the stated boundary conditions?",
+        field_context="Interfacial reaction kinetics",
+        review_doi="10.1000/review",
+        review_year=2025,
+        provenance=Provenance(
+            doi="10.1000/review",
+            section="6.2 Outstanding questions",
+            figure_table="NOT_REPORTED",
+        ),
+        source_excerpt="The rate-limiting origin under these conditions remains unresolved.",
+    )
+
+
+def test_open_problem_json_round_trip_preserves_review_provenance():
+    problem = sample_open_problem()
+    payload = json.loads(json.dumps(problem.to_dict()))
+    restored = OpenProblem.from_dict(payload)
+
+    assert restored == problem
+    assert restored.provenance.doi == problem.review_doi
+    assert restored.review_year == 2025
+
+
+def test_open_problem_rejects_provenance_from_another_review():
+    with pytest.raises(ValueError, match="must match review_doi"):
+        OpenProblem(
+            problem_id="P-002",
+            statement="An unresolved question.",
+            field_context="A scientific field",
+            review_doi="10.1000/review-a",
+            review_year=2025,
+            provenance=Provenance(
+                doi="10.1000/review-b",
+                section="6.2",
+                figure_table="NOT_REPORTED",
+            ),
+            source_excerpt="An explicit unresolved statement.",
+        )
+
+
+def test_gap_check_result_serializes_resolution_enum_and_provenance():
+    result = GapCheckResult(
+        problem_id="P-001",
+        status=ResolutionStatus.UNRESOLVED,
+        search_window="2025-01-01 through 2026-12-12",
+        checked_dois=["10.1000/latest-a", "10.1000/latest-b"],
+        answer_summary="No inspected post-review paper provides a satisfactory answer.",
+        provenance=[sample_provenance()],
+    )
+    payload = json.loads(json.dumps(result.to_dict()))
+    restored = GapCheckResult.from_dict(payload)
+
+    assert restored == result
+    assert payload["status"] == "UNRESOLVED"
+    assert restored.status is ResolutionStatus.UNRESOLVED
+
+
+def test_gap_check_result_rejects_unknown_status_and_invalid_doi_list():
+    base = {
+        "problem_id": "P-001",
+        "status": "NOT_A_STATUS",
+        "search_window": "2025-01-01 through 2026-12-12",
+        "checked_dois": [],
+        "answer_summary": "Unable to classify.",
+        "provenance": [],
+    }
+    with pytest.raises(ValueError):
+        GapCheckResult.from_dict(base)
+
+    base["status"] = "BLOCKED_ACCESS"
+    base["checked_dois"] = ["", 123]
+    with pytest.raises(TypeError, match="checked_dois"):
+        GapCheckResult.from_dict(base)
+
+
+def test_hypothesis_attempt_json_round_trip_and_optional_kill_fields():
+    attempt = HypothesisAttempt(
+        attempt_index=1,
+        hypothesis_id="H-P001-01",
+        statement="A field-driven interfacial pathway controls the transition.",
+        mechanism_summary="A distinct interfacial field changes the activation barrier.",
+        target_system="The review-defined interface",
+        verdict="SURVIVED",
+        audit_report_path="runs/P-001/H-P001-01/audit.json",
+    )
+    payload = json.loads(json.dumps(attempt.to_dict()))
+    restored = HypothesisAttempt.from_dict(payload)
+
+    assert restored == attempt
+    assert restored.kill_stage is None
+    assert restored.kill_reason is None
+
+
+def test_hypothesis_loop_state_nested_round_trip_and_defaults():
+    problem = sample_open_problem()
+    attempt = HypothesisAttempt(
+        attempt_index=1,
+        hypothesis_id="H-P001-01",
+        statement="A field-driven interfacial pathway controls the transition.",
+        mechanism_summary="A distinct interfacial field changes the activation barrier.",
+        target_system="The review-defined interface",
+        verdict="SURVIVED",
+    )
+    state = HypothesisLoopState(
+        problem_id=problem.problem_id,
+        open_problem=problem,
+        status=LoopStatus.SURVIVED,
+        attempts=[attempt],
+        banned_directions=["Bulk-only thermal explanation: failed system-irreplaceability gate."],
+        finalist_hypothesis_id=attempt.hypothesis_id,
+    )
+    payload = json.loads(json.dumps(state.to_dict()))
+    restored = HypothesisLoopState.from_dict(payload)
+
+    assert restored == state
+    assert restored.status is LoopStatus.SURVIVED
+    assert restored.open_problem == problem
+    assert restored.attempts[0] == attempt
+
+    default_state = HypothesisLoopState(problem_id=problem.problem_id, open_problem=problem)
+    assert default_state.max_attempts == 3
+    assert default_state.status is LoopStatus.ITERATING
+    assert default_state.attempts == []
+    assert default_state.banned_directions == []
+
+
+def test_hypothesis_loop_state_rejects_inconsistent_or_invalid_data():
+    problem = sample_open_problem()
+    with pytest.raises(ValueError, match="match open_problem"):
+        HypothesisLoopState(problem_id="P-OTHER", open_problem=problem)
+    with pytest.raises(ValueError, match="max_attempts"):
+        HypothesisLoopState(problem_id=problem.problem_id, open_problem=problem, max_attempts=0)
+    with pytest.raises(ValueError, match="requires finalist_hypothesis_id"):
+        HypothesisLoopState(
+            problem_id=problem.problem_id,
+            open_problem=problem,
+            status=LoopStatus.SURVIVED,
+        )
+    with pytest.raises(ValueError, match="attempt_index"):
+        HypothesisAttempt(
+            attempt_index=0,
+            hypothesis_id="H0",
+            statement="A hypothesis.",
+            mechanism_summary="A mechanism.",
+            target_system="A target.",
+            verdict="FALSIFIED",
+        )
+
+
+def test_resolution_and_loop_enum_values_are_json_strings():
+    assert json.dumps(ResolutionStatus.BLOCKED_ACCESS) == '"BLOCKED_ACCESS"'
+    assert json.dumps(LoopStatus.EXHAUSTED) == '"EXHAUSTED"'
