@@ -203,9 +203,20 @@ class SearchEngine:
                 continue
             is_preprint = str(item.get("type") or "").lower() == "posted-content"
             publisher = _as_text(item.get("publisher"))
+            venue = _as_text((item.get("container-title") or [None])[0])
+            institution = item.get("institution")
+            if isinstance(institution, list) and institution:
+                institution = institution[0]
+            if isinstance(institution, Mapping):
+                institution = institution.get("name")
+            institution_name = _as_text(institution)
+            preprint_source = next(
+                (value for value in (venue, institution_name, publisher) if value != NOT_REPORTED),
+                "posted-content",
+            )
             source_name = "Crossref"
             if is_preprint:
-                source_name = "Crossref:" + (publisher if publisher != NOT_REPORTED else "posted-content")
+                source_name = "Crossref:" + preprint_source
             authors = []
             for author in item.get("author") or []:
                 name = " ".join(str(author.get(k, "")).strip() for k in ("given", "family")).strip()

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
+COMMAND_NAMES = ("search", "scoop-scan", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
