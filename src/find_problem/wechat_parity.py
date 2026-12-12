@@ -65,7 +65,7 @@ def parse_subpanels_from_caption(
     if header:
         body = clean[header.end():].lstrip(" |｜:：.")
         title_sentence = re.match(
-            r"^(?:Figure|Fig\\.?|Scheme)\\s+\\d+\\s*[|｜:：.]\\s*[^.]+?\\.\\s*(.*)$",
+            r"^(?:Figure|Fig\.?|Scheme)\s+\d+\s*[|｜:：.]\s*[^.]+?\.\s*(.*)$",
             clean,
             flags=re.IGNORECASE,
         )
@@ -73,7 +73,7 @@ def parse_subpanels_from_caption(
             # A caption that begins "(a) ..." has no title sentence before its
             # first panel; retain the complete post-header body in that case.
             title_prefix = clean[:title_sentence.start(1)]
-            if not re.search(r"\\(\\s*a\\s*\\)", title_prefix, flags=re.IGNORECASE):
+            if not re.search(r"\(\s*a\s*\)", title_prefix, flags=re.IGNORECASE):
                 body = title_sentence.group(1).lstrip()
 
     subpanels: list[str] = []
