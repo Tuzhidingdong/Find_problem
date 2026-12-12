@@ -277,8 +277,11 @@ def validate_wechat_bundle(bundle: dict[str, Any], output_dir: str | Path) -> No
         previous = fid
         if figure["label"] != f"Fig. {fid}" or not isinstance(figure["full_caption"], str):
             raise ValueError(f"Figure {fid} has an invalid label or caption")
-        if len(figure["full_caption"]) < 35 or not CAPTION_START_RE.match(figure["full_caption"]):
+        caption_match = CAPTION_START_RE.match(figure["full_caption"])
+        if len(figure["full_caption"]) < 35 or not caption_match:
             raise ValueError(f"Figure {fid} caption is not a standalone source-contract caption")
+        if int(caption_match.group(2)) != fid:
+            raise ValueError(f"Figure {fid} caption is paired with a different figure number")
         if figure["page_number"] != 0 or figure["render_dpi"] != 0:
             raise ValueError("HTML page_number and render_dpi must use the documented 0 sentinel")
         for key in ("caption_bbox", "figure_bbox"):
@@ -320,7 +323,15 @@ def validate_wechat_bundle(bundle: dict[str, Any], output_dir: str | Path) -> No
     }
     if not isinstance(stats, dict) or set(stats) != stat_keys:
         raise ValueError("WeChat deconstruction_statistics keys differ from source contract")
-    if stats["total_pages"] != 0 or stats["total_figures_extracted"] != len(bundle["figures"]):
+    if (
+        isinstance(stats["total_pages"], bool) or stats["total_pages"] != 0
+        or not isinstance(stats["total_words_extracted"], int)
+        or isinstance(stats["total_words_extracted"], bool)
+        or not isinstance(stats["total_figures_extracted"], int)
+        or isinstance(stats["total_figures_extracted"], bool)
+        or stats["total_figures_extracted"] != len(bundle["figures"])
+        or not isinstance(stats["all_subpanels_summary"], dict)
+    ):
         raise ValueError("Rendered HTML pagination or figure count statistics are inconsistent")
     summary = {figure["label"]: figure["subpanels_detected"] for figure in bundle["figures"]}
     if stats["all_subpanels_summary"] != summary:
@@ -344,6 +355,11 @@ def export_wechat_bundle(
     images = Path(figures_dir).expanduser() if figures_dir else source.parent / "figures"
     target_figures = output / "figures"
     target_figures.mkdir(parents=True, exist_ok=True)
+    for stale in target_figures.glob("*.png"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
 
     html = source.read_text(encoding="utf-8", errors="replace")
     parser = _RenderedHTMLParser(source.resolve().as_uri())
