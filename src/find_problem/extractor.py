@@ -456,6 +456,7 @@ class LiteratureExtractor:
         si_pdf_paths: list[str | Path] | None = None,
         xml_path: str | Path | None = None,
         html_path: str | Path | None = None,
+        figures_dir: str | Path | None = None,
         output_json: str | Path | None = None,
     ) -> ExtractedPaper:
         """Extract main text, SI, abstract, named sections and figure/table captions.
@@ -479,6 +480,18 @@ class LiteratureExtractor:
         if html_path is not None:
             title = self._extract_article_html(Path(html_path), clean_doi,
                                                sections, figures, limitations) or title
+            if figures_dir is not None:
+                asset_root = Path(figures_dir).expanduser()
+                if not asset_root.is_dir():
+                    raise FileNotFoundError(f"figure asset directory not found: {asset_root}")
+                for item in figures:
+                    match = re.match(r"^(?:Figure|Fig\.?|Scheme)\s*(\d+)\b", item.label, re.I)
+                    if item.kind == "figure" and match:
+                        asset = asset_root / f"fig_{int(match.group(1))}_full_pdf.png"
+                        if not asset.is_file():
+                            raise FileNotFoundError(
+                                f"local rendered figure asset missing for {item.label}: {asset}"
+                            )
         for si_path in si_pdf_paths or []:
             self._extract_pdf(Path(si_path), clean_doi, "SI", sections, figures, limitations)
         # Prefer the XML title if the PDF's first page starts with a journal masthead.

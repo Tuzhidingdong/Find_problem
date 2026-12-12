@@ -151,11 +151,25 @@ def _fetch(args: argparse.Namespace) -> int:
             } if isinstance(paper_data, dict) else {}
             paper = PaperRecord.from_dict({"doi": doi, **paper_fields}) if len(paper_fields) > 1 else None
             try:
-                result = fetcher.fetch(
-                    doi, output_dir, paper=paper, include_si=args.include_si,
-                    require_pdf=args.require_pdf, oa_only=args.oa_only,
-                    max_vpn_downloads=args.max_vpn_downloads,
+                fetch_options = {
+                    "paper": paper,
+                    "include_si": args.include_si,
+                    "require_pdf": args.require_pdf,
+                    "oa_only": args.oa_only,
+                    "max_vpn_downloads": args.max_vpn_downloads,
+                }
+                cdp_html = bool(
+                    getattr(args, "cdp_html", False) or getattr(args, "save_figures", False)
                 )
+                save_figures = bool(getattr(args, "save_figures", False))
+                # Keep the injected/legacy fetcher call contract unchanged unless a new
+                # CDP feature is explicitly requested.
+                if cdp_html or save_figures:
+                    fetch_options.update({
+                        "cdp_html": cdp_html,
+                        "save_figures": save_figures,
+                    })
+                result = fetcher.fetch(doi, output_dir, **fetch_options)
             except Exception as exc:
                 result = FetchResult(
                     doi=doi,
@@ -186,6 +200,8 @@ def _extract(args: argparse.Namespace) -> int:
         from find_problem.extractor import LiteratureExtractor
 
         html_path = getattr(args, "html", None)
+        figures_dir = getattr(args, "figures_dir", None)
+        export_dir = getattr(args, "export_wechat_bundle", None)
         if not args.pdf and not args.xml and not html_path:
             raise ValueError("provide at least one of --pdf, --xml, or --html")
         input_paths = [args.pdf, args.xml, html_path, *(args.si_pdf or [])]
@@ -203,9 +219,19 @@ def _extract(args: argparse.Namespace) -> int:
             pdf_path=args.pdf,
             xml_path=args.xml,
             html_path=html_path,
+            figures_dir=figures_dir,
             si_pdf_paths=args.si_pdf,
             output_json=output_json,
         )
+        bundle_path = None
+        if export_dir:
+            if not html_path:
+                raise ValueError("--export-wechat-bundle requires --html")
+            from find_problem.wechat_parity import export_wechat_bundle
+            bundle = export_wechat_bundle(
+                html_path, export_dir, figures_dir=figures_dir, doi=args.doi,
+            )
+            bundle_path = str(Path(export_dir).expanduser() / "full_paper_bundle.json")
         print(json.dumps({
             "doi": paper.doi,
             "section_count": len(paper.sections),
@@ -213,6 +239,7 @@ def _extract(args: argparse.Namespace) -> int:
             "quantitative_claim_count": len(paper.quantitative_claims),
             "limitation_count": len(paper.stated_limitations),
             "output_file": str(output_json),
+            "wechat_bundle_file": bundle_path,
         }, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
@@ -499,6 +526,10 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
                        help="require a verified PDF; PMC XML alone is not sufficient")
     fetch.add_argument("--max-vpn-downloads", type=int, default=None,
                        help="override the daily WebVPN download-attempt limit")
+    fetch.add_argument("--cdp-html", action="store_true",
+                       help="attach to an existing Edge CDP session and harvest rendered article HTML")
+    fetch.add_argument("--save-figures", action="store_true",
+                       help="save article figures from the rendered Edge page as WeChat-named PNG assets")
     fetch.set_defaults(handler=defaults["fetch"])
 
     extract = subparsers.add_parser("extract", help="extract sections, figures, values, and limitations")
@@ -506,6 +537,8 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     extract.add_argument("--pdf", help="path to the retrieved main PDF")
     extract.add_argument("--xml", help="path to a PMC/JATS XML article")
     extract.add_argument("--html", help="path to a publisher full-text HTML article")
+    extract.add_argument("--figures-dir", help="directory containing rendered figure PNG assets")
+    extract.add_argument("--export-wechat-bundle", help="write figures/, full_text_extracted.md and full_paper_bundle.json")
     extract.add_argument("--si-pdf", action="append", default=[], help="SI PDF path; may be repeated")
     extract.add_argument("--output", default="runs/extracted", help="output directory or JSON file")
     extract.set_defaults(handler=defaults["extract"])
