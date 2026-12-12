@@ -209,7 +209,7 @@ def test_oa_only_never_touches_webvpn_or_edge_cdp(tmp_path):
 def test_daily_vpn_quota_cap_fails_closed_before_authentication(tmp_path):
     ledger_path = tmp_path / "vpn_quota.json"
     ledger_path.write_text(json.dumps({
-        VpnQuotaLedger.today_key(): {"attempted": 2, "successful": 1},
+        VpnQuotaLedger.today_key(): {"attempted": 2, "successful": 2, "used": 2},
     }), encoding="utf-8")
     session = RoutingSession(empty_metadata_handler)
     vpn = FakeVPN()
@@ -218,7 +218,7 @@ def test_daily_vpn_quota_cap_fails_closed_before_authentication(tmp_path):
         config={"vpn": {"daily_limit": 2, "quota_file": str(ledger_path)}},
     )
 
-    result = fetcher.fetch("10.1234/quota-cap", tmp_path, include_si=False)
+    result = fetcher.fetch("10.1234/quota-cap", tmp_path, include_si=False, require_pdf=True)
 
     assert result.main_status is MainFetchStatus.ACCESS_FAILED
     assert result.error_reason == "vpn_daily_quota_exceeded"
