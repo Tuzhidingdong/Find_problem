@@ -50,7 +50,7 @@ def save_loop_state(state: HypothesisLoopState, path: str | Path | None = None) 
 def load_loop_state(path: str | Path) -> HypothesisLoopState:
     """Load an M2 state plus optional provenance/audit metadata."""
     target = Path(path).expanduser()
-    payload = json.loads(target.read_text(encoding="utf-8"))
+    payload = json.loads(target.read_text(encoding="utf-8-sig"))
     state = HypothesisLoopState.from_dict(payload)
     setattr(state, "_state_path", str(target))
     setattr(state, "_gap_check_result", payload.get("gap_check_result"))
@@ -229,7 +229,6 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
     for state, attempt in survivors:
         details = (getattr(state, "_attempt_details", {}) or {}).get(attempt.hypothesis_id, {})
         audit = details.get("audit_result", {}) if isinstance(details, Mapping) else {}
-        provenance_report = details.get("provenance_report", {}) if isinstance(details, Mapping) else {}
         lines.extend([
             f"## Finalist: {attempt.hypothesis_id}", "", "### Scientific problem", "",
             f"- Problem ID: {state.problem_id}",
@@ -268,16 +267,42 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
                 prediction = rationales.get("Falsifiable Prediction")
         lines.append(str(prediction or "Not explicitly supplied in the submitted audit; obtain a concrete measurable prediction before experimental use."))
         lines.extend(["", "### Complete DOI / figure-table provenance", ""])
+        # Only report coordinates cited by the original review, the gap-check
+        # summary, or evidence rows in the surviving audit matrix. The broad local
+        # corpus is context for verification, not a bibliography to dump into prose.
         provenance_rows = _format_provenance(state.open_problem.provenance.to_dict())
-        provenance_rows.extend(_format_provenance(getattr(state, "_gap_check_result", {})))
-        provenance_rows.extend(_format_provenance(getattr(state, "_recent_papers", [])))
+        gap_result = getattr(state, "_gap_check_result", {})
+        if isinstance(gap_result, Mapping):
+            provenance_rows.extend(_format_provenance(gap_result.get("provenance", [])))
         if isinstance(audit, Mapping):
-            provenance_rows.extend(_format_provenance(audit.get("matrix", [])))
-        provenance_rows.extend(_format_provenance(provenance_report))
+            matrix_rows = audit.get("matrix", [])
+            if isinstance(matrix_rows, list):
+                for row in matrix_rows:
+                    if not isinstance(row, Mapping):
+                        continue
+                    provenance_rows.extend(_format_provenance(row.get("provenance", [])))
+                    evidence_rows = row.get("evidence", [])
+                    if isinstance(evidence_rows, Mapping):
+                        evidence_rows = [evidence_rows]
+                    if isinstance(evidence_rows, list):
+                        for evidence in evidence_rows:
+                            if isinstance(evidence, Mapping):
+                                provenance_rows.extend(
+                                    _format_provenance(evidence.get("provenance", {}))
+                                )
         if provenance_rows:
             lines.extend(f"- {item}" for item in dict.fromkeys(provenance_rows))
         else:
             lines.append("- No additional source coordinates were returned.")
+        if isinstance(gap_result, Mapping) and gap_result:
+            gap_status = gap_result.get("status", "NOT_REPORTED")
+            gap_window = gap_result.get("search_window", "NOT_REPORTED")
+            checked_dois = ", ".join(map(str, gap_result.get("checked_dois", []) or []))
+            gap_summary = gap_result.get("answer_summary", "NOT_REPORTED")
+            lines.append(
+                f"- Gap-check summary: status={gap_status}; window={gap_window}; "
+                f"checked DOIs={checked_dois or 'NOT_REPORTED'}; summary={gap_summary}"
+            )
         lines.extend(["", f"Provenance gate: {'PASS' if details.get('provenance_passed') else 'NOT_REPORTED'}", ""])
     lines.extend(["---", "", "## Appendix — rejected attempts and loop accounting", "",
                   "| Problem ID | Attempts | Final state | Elimination stage / reason |",

@@ -29,7 +29,7 @@ def _load_config(path: str | None) -> dict[str, Any]:
         import yaml
     except ImportError as exc:  # pragma: no cover - covered by doctor in minimal installs
         raise RuntimeError("PyYAML is required to read the source configuration") from exc
-    payload = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8-sig")) or {}
     if not isinstance(payload, dict):
         raise ValueError(f"configuration must contain a YAML mapping: {config_path}")
     return payload
@@ -126,6 +126,7 @@ def _fetch(args: argparse.Namespace) -> int:
     try:
         from find_problem.fetcher import LiteratureFetcher
         from find_problem.schemas import FetchResult, PaperRecord
+        from find_problem.search_engine import normalize_doi
 
         config = _load_config(args.config)
         output_dir = Path(args.output_dir)
@@ -138,7 +139,7 @@ def _fetch(args: argparse.Namespace) -> int:
                 raise FileNotFoundError(f"manifest not found: {manifest_path}")
             # YAML is a superset of JSON and permits the same manifest in either format.
             import yaml
-            manifest_payload = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            manifest_payload = yaml.safe_load(manifest_path.read_text(encoding="utf-8-sig"))
             entries = _manifest_items(manifest_payload)
 
         results = []
@@ -181,18 +182,45 @@ def _fetch(args: argparse.Namespace) -> int:
                 )
             results.append(result.to_dict())
 
-        succeeded = sum(item["main_status"] == "OK" for item in results)
-        summary = {
-            "result_count": len(results),
-            "success_count": succeeded,
-            "failed_count": len(results) - succeeded,
-            "results": results,
-        }
+        batch_result_count = len(results)
+        batch_success_count = sum(item["main_status"] == "OK" for item in results)
         summary_path = output_dir / "fetch_results.json"
+
+        # Keep the run's prior retrieval history and replace only matching DOI rows.
+        previous_rows: list[dict[str, Any]] = []
+        if summary_path.is_file():
+            previous_payload = json.loads(summary_path.read_text(encoding="utf-8-sig"))
+            if isinstance(previous_payload, list):
+                previous_rows = previous_payload
+            elif isinstance(previous_payload, dict):
+                candidate_rows = previous_payload.get("results", [])
+                if isinstance(candidate_rows, list):
+                    previous_rows = candidate_rows
+
+        merged_rows: list[dict[str, Any]] = []
+        doi_positions: dict[str, int] = {}
+        for item in [*previous_rows, *results]:
+            if not isinstance(item, dict):
+                continue
+            doi_key = normalize_doi(item.get("doi"))
+            if doi_key and doi_key in doi_positions:
+                merged_rows[doi_positions[doi_key]] = item
+            else:
+                if doi_key:
+                    doi_positions[doi_key] = len(merged_rows)
+                merged_rows.append(item)
+
+        succeeded = sum(item.get("main_status") == "OK" for item in merged_rows)
+        summary = {
+            "result_count": len(merged_rows),
+            "success_count": succeeded,
+            "failed_count": len(merged_rows) - succeeded,
+            "results": merged_rows,
+        }
         _write_json(summary_path, summary)
         summary["results_file"] = str(summary_path)
         print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return 0 if succeeded == len(results) else 1
+        return 0 if batch_success_count == batch_result_count else 1
     except Exception as exc:
         print(f"fetch: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
@@ -336,7 +364,7 @@ def _audit(args: argparse.Namespace) -> int:
             paper_path = Path(args.extracted_paper).expanduser()
             if not paper_path.is_file():
                 raise FileNotFoundError(f"extracted paper not found: {paper_path}")
-            paper_data = json.loads(paper_path.read_text(encoding="utf-8"))
+            paper_data = json.loads(paper_path.read_text(encoding="utf-8-sig"))
             corpus.append(ExtractedPaper.from_dict(paper_data))
 
         source_excerpt = args.source_excerpt or args.claim
@@ -400,7 +428,7 @@ def _mine_reviews(args: argparse.Namespace) -> int:
         source_path = Path(args.extracted_paper).expanduser()
         if not source_path.is_file():
             raise FileNotFoundError(f"extracted paper not found: {source_path}")
-        paper = ExtractedPaper.from_dict(json.loads(source_path.read_text(encoding="utf-8")))
+        paper = ExtractedPaper.from_dict(json.loads(source_path.read_text(encoding="utf-8-sig")))
         review_year = args.review_year or datetime.now(timezone.utc).year
         problems = extract_open_problems_from_review(paper, review_year=review_year)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
@@ -431,7 +459,7 @@ def _mine_reviews(args: argparse.Namespace) -> int:
 def _read_optional_json(paths: Sequence[Path]) -> tuple[Any | None, Path | None]:
     for path in paths:
         if path.is_file():
-            return json.loads(path.read_text(encoding="utf-8")), path
+            return json.loads(path.read_text(encoding="utf-8-sig")), path
     return None, None
 
 
@@ -444,7 +472,7 @@ def _verify_gaps(args: argparse.Namespace) -> int:
         source = Path(args.problems).expanduser()
         if not source.is_file():
             raise FileNotFoundError(f"open problems file not found: {source}")
-        payload = json.loads(source.read_text(encoding="utf-8"))
+        payload = json.loads(source.read_text(encoding="utf-8-sig"))
         raw = payload if isinstance(payload, list) else (
             payload.get("problems", payload.get("items", [])) if isinstance(payload, dict) else None
         )
@@ -529,7 +557,7 @@ def _read_json_file(path_value: str | Path) -> Any:
     path = Path(path_value).expanduser()
     if not path.is_file():
         raise FileNotFoundError(f"JSON input not found: {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def _json_rows(payload: Any, *keys: str) -> list[Any]:
@@ -541,6 +569,18 @@ def _json_rows(payload: Any, *keys: str) -> list[Any]:
             if isinstance(value, list):
                 return value
     return []
+
+
+def _extracted_paper_rows(payload: Any, source: str) -> list[dict[str, Any]]:
+    """Accept one ExtractedPaper or a collection wrapper from a corpus JSON file."""
+    if isinstance(payload, dict) and isinstance(payload.get("doi"), str):
+        return [payload]
+    rows = _json_rows(payload, "papers", "results", "recent_extracted_papers", "recent_papers", "extracted_papers")
+    if rows and all(isinstance(row, dict) for row in rows):
+        return rows
+    raise ValueError(
+        f"{source} must contain one ExtractedPaper object or a papers/results list"
+    )
 
 
 def _loop_init(args: argparse.Namespace) -> int:
@@ -630,8 +670,44 @@ def _loop_submit(args: argparse.Namespace) -> int:
         from find_problem.schemas import ExtractedPaper
 
         state = load_loop_state(args.state)
-        candidate_data = _read_json_file(args.extracted_paper)
-        candidate_paper = ExtractedPaper.from_dict(candidate_data)
+        corpus_rows: list[dict[str, Any]] = []
+
+        extracted_inputs = getattr(args, "extracted_paper", None) or []
+        if isinstance(extracted_inputs, (str, Path)):
+            extracted_inputs = [extracted_inputs]
+        for paper_path_value in extracted_inputs:
+            paper_path = Path(paper_path_value).expanduser()
+            if not paper_path.is_file():
+                raise FileNotFoundError(f"extracted paper not found: {paper_path}")
+            corpus_rows.extend(
+                _extracted_paper_rows(_read_json_file(paper_path), str(paper_path))
+            )
+
+        corpus_dir_value = getattr(args, "corpus_dir", None)
+        if corpus_dir_value:
+            corpus_dir = Path(corpus_dir_value).expanduser()
+            if not corpus_dir.is_dir():
+                raise FileNotFoundError(f"corpus directory not found: {corpus_dir}")
+            for paper_path in sorted(corpus_dir.glob("*.json")):
+                corpus_rows.extend(
+                    _extracted_paper_rows(_read_json_file(paper_path), str(paper_path))
+                )
+
+        corpus_json_value = getattr(args, "corpus_json", None)
+        if corpus_json_value:
+            corpus_path = Path(corpus_json_value).expanduser()
+            if not corpus_path.is_file():
+                raise FileNotFoundError(f"corpus JSON not found: {corpus_path}")
+            corpus_rows.extend(
+                _extracted_paper_rows(_read_json_file(corpus_path), str(corpus_path))
+            )
+
+        if not corpus_rows:
+            raise ValueError(
+                "provide at least one paper via --extracted-paper, --corpus-dir, or --corpus-json"
+            )
+        corpus = [ExtractedPaper.from_dict(row) for row in corpus_rows]
+
         raw_findings = _read_json_file(args.findings) if args.findings else {}
         findings_payload = raw_findings if isinstance(raw_findings, dict) else {}
         findings = findings_payload.get("findings", findings_payload)
@@ -677,7 +753,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             getattr(state, "_fetch_results", []),
         )
         hypothesis_gate = verify_hypothesis_evidence(
-            findings, [candidate_paper],
+            findings, corpus,
         )
         combined_gate = _merge_gate_reports([review_gate, hypothesis_gate])
         provenance_report = combined_gate.to_dict()
@@ -955,7 +1031,16 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     loop_submit.add_argument("--claim", required=True)
     loop_submit.add_argument("--mechanism", required=True)
     loop_submit.add_argument("--target-system", required=True)
-    loop_submit.add_argument("--extracted-paper", required=True, help="local ExtractedPaper JSON for hypothesis provenance")
+    loop_submit.add_argument(
+        "--extracted-paper", action="append", default=[],
+        help="local ExtractedPaper JSON for hypothesis provenance; repeat for multiple papers",
+    )
+    loop_submit.add_argument(
+        "--corpus-dir", help="load every *.json ExtractedPaper file in this directory",
+    )
+    loop_submit.add_argument(
+        "--corpus-json", help="JSON file containing one or more extracted papers",
+    )
     loop_submit.add_argument("--findings", help="four-vector findings JSON")
     loop_submit.add_argument("--gate-scores", help="three finalist gate scores and evidence JSON")
     loop_submit.set_defaults(loop_handler=defaults["loop-submit"])

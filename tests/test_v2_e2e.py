@@ -223,3 +223,80 @@ def test_e2e_loop_init_rejects_blocked_access_gap(tmp_path, capsys):
     assert result == 1
     assert not list((tmp_path / "loops").glob("*.loop.json")) if (tmp_path / "loops").exists() else True
     capsys.readouterr()
+
+
+
+def test_loop_submit_verifies_findings_against_multicorpus_inputs(tmp_path, capsys):
+    problem, review, latest, gap, _, _, scores = _fixtures(tmp_path)
+    gap_report = _write(tmp_path / "multicorpus-gap.json", {
+        "mode": "evaluation",
+        "problems": [problem.to_dict()],
+        "results": [gap.to_dict()],
+        "review_paper": review.to_dict(),
+        "recent_papers": [latest.to_dict()],
+        "fetch_results": [],
+    })
+    loops_dir = tmp_path / "multicorpus-loops"
+    assert main([
+        "loop", "init", "--gap-report", str(gap_report),
+        "--output-dir", str(loops_dir),
+    ]) == 0
+    state_path = loops_dir / "OP-e2e.loop.json"
+
+    # Each attack vector cites a different paper to prove that verification sees
+    # the union, not only the first --extracted-paper argument.
+    papers = []
+    findings = {}
+    for index, vector in enumerate(VECTORS, start=1):
+        doi = f"10.3000/corpus-{index}"
+        quote = f"Independent source observation {index} is reproduced under test conditions."
+        provenance = Provenance(doi, "Results", f"Figure {index}")
+        papers.append(ExtractedPaper(
+            doi=doi,
+            sections=[PaperSection("Results", quote, provenance)],
+        ))
+        findings[vector] = {
+            "status": "REVIEWED",
+            "search_date": "2026-12-12",
+            "sources": ["Crossref"],
+            "inspected_records": [doi],
+            "findings": f"Inspected independent source for {vector}.",
+            "evidence": [{
+                "claim": quote,
+                "source_excerpt": quote,
+                "provenance": provenance.to_dict(),
+            }],
+            "provenance": [provenance.to_dict()],
+            "access_status": "OK",
+            "decision": "NO_KILL",
+        }
+
+    paper_a = _write(tmp_path / "paper-a.json", papers[0].to_dict())
+    paper_b = _write(tmp_path / "paper-b.json", papers[1].to_dict())
+    corpus_dir = tmp_path / "paper-corpus"
+    _write(corpus_dir / "paper-c.json", papers[2].to_dict())
+    corpus_json = _write(tmp_path / "recent_extracted_papers.json", {
+        "papers": [papers[3].to_dict()],
+    })
+    findings_path = _write(tmp_path / "multicorpus-findings.json", {"findings": findings})
+    scores_path = _write(tmp_path / "multicorpus-scores.json", scores)
+
+    result = main([
+        "loop", "submit",
+        "--state", str(state_path),
+        "--hypothesis-id", "H-multicorpus",
+        "--claim", "Four independent source-backed findings support this mechanism.",
+        "--mechanism", "A multi-source mechanism.",
+        "--target-system", "the e2e test system",
+        "--extracted-paper", str(paper_a),
+        "--extracted-paper", str(paper_b),
+        "--corpus-dir", str(corpus_dir),
+        "--corpus-json", str(corpus_json),
+        "--findings", str(findings_path),
+        "--gate-scores", str(scores_path),
+    ])
+    assert result == 0
+    capsys.readouterr()
+    state_after = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state_after["status"] == "SURVIVED"
+    assert state_after["finalist_hypothesis_id"] == "H-multicorpus"

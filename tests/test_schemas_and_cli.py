@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from find_problem.cli import COMMAND_NAMES, build_parser, main
+from find_problem.cli import COMMAND_NAMES, _read_json_file, build_parser, main
 from find_problem.schemas import (
     ExtractedPaper,
     FetchResult,
@@ -290,3 +290,31 @@ def test_hypothesis_loop_state_rejects_inconsistent_or_invalid_data():
 def test_resolution_and_loop_enum_values_are_json_strings():
     assert json.dumps(ResolutionStatus.BLOCKED_ACCESS) == '"BLOCKED_ACCESS"'
     assert json.dumps(LoopStatus.EXHAUSTED) == '"EXHAUSTED"'
+
+
+
+def test_fetch_and_paper_records_ignore_external_metadata_fields():
+    fetch = FetchResult.from_dict({
+        "doi": "10.1000/example",
+        "main_status": "OK",
+        "problem_ids": ["P-1"],
+        "relevance": 0.92,
+        "audit_annotations": {"source": "external"},
+    })
+    paper = PaperRecord.from_dict({
+        "doi": "10.1000/example",
+        "title": "A paper",
+        "problem_ids": ["P-1"],
+        "relevance": 0.92,
+    })
+    assert fetch.doi == "10.1000/example"
+    assert fetch.main_status is MainFetchStatus.OK
+    assert paper.title == "A paper"
+    assert not hasattr(fetch, "problem_ids")
+    assert not hasattr(paper, "relevance")
+
+
+def test_cli_json_reader_accepts_utf8_bom(tmp_path):
+    source = tmp_path / "powershell.json"
+    source.write_bytes(b"\xef\xbb\xbf" + b'{"answer": 42}')
+    assert _read_json_file(source) == {"answer": 42}

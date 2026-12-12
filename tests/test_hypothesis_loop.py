@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from find_problem.hypothesis_loop import (
@@ -245,3 +246,57 @@ def test_hypothesis_evidence_gate_requires_all_four_verified_source_vectors():
     assert verify_hypothesis_evidence(findings, [paper]).passed
     del findings["blank_controls_and_extreme_limits"]
     assert not verify_hypothesis_evidence(findings, [paper]).passed
+
+
+
+def test_load_loop_state_accepts_utf8_bom_json(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    path = tmp_path / "bom-state.json"
+    state = init_loop(problem, state_path=path)
+    path.write_text("\ufeff" + json.dumps(state.to_dict()), encoding="utf-8")
+    restored = load_loop_state(path)
+    assert restored.problem_id == problem.problem_id
+
+
+def test_finalist_provenance_excludes_unused_corpus_coordinates(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    state = init_loop(problem, state_path=tmp_path / "compact-report.json")
+    state._pending_attempt_details = {"hypothesis_id": "H-compact"}
+    state = record_attempt(
+        state,
+        statement="A verifiable mechanism.",
+        mechanism_summary="A source-backed causal mechanism.",
+        target_system="the test system",
+        audit_result=_surviving_audit(),
+        provenance_passed=True,
+    )
+    state._gap_check_result = {
+        "status": "UNRESOLVED",
+        "search_window": "2022-2026",
+        "checked_dois": ["10.1000/gap-summary"],
+        "answer_summary": "The checked later papers do not resolve the review question.",
+        "provenance": [{
+            "doi": "10.1000/gap-summary",
+            "section": "Results",
+            "figure_table": "Table 3",
+        }],
+    }
+    state._recent_papers = [
+        ExtractedPaper(
+            doi=f"10.9999/unused-{index}",
+            sections=[PaperSection(
+                "Supplementary Results",
+                "A coordinate that was not cited by the finalist.",
+                Provenance(f"10.9999/unused-{index}", "Supplementary Results", "Figure S1"),
+            )],
+        ).to_dict()
+        for index in range(80)
+    ]
+
+    report = render_final_report([state])
+    assert "DOI 10.1000/review-loop" in report
+    assert "DOI 10.1000/hypothesis" in report
+    assert "DOI 10.1000/gap-summary" in report
+    assert "Gap-check summary:" in report
+    assert "10.9999/unused-" not in report
+    assert len(report) < 6000
