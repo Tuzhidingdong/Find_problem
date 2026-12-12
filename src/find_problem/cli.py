@@ -422,7 +422,9 @@ def _audit(args: argparse.Namespace) -> int:
 def _mine_reviews(args: argparse.Namespace) -> int:
     """Extract local review open-problem candidates with source spans and provenance."""
     try:
-        from find_problem.review_miner import extract_open_problems_from_review
+        from find_problem.review_miner import (
+            build_review_mining_llm_prompt, extract_open_problems_from_review,
+        )
         from find_problem.schemas import ExtractedPaper
 
         source_path = Path(args.extracted_paper).expanduser()
@@ -431,6 +433,15 @@ def _mine_reviews(args: argparse.Namespace) -> int:
         paper = ExtractedPaper.from_dict(json.loads(source_path.read_text(encoding="utf-8-sig")))
         review_year = args.review_year or datetime.now(timezone.utc).year
         problems = extract_open_problems_from_review(paper, review_year=review_year)
+        prompt_path = None
+        if getattr(args, "emit_llm_prompt", None):
+            prompt_path = Path(args.emit_llm_prompt).expanduser()
+            prompt_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_prompt = prompt_path.with_suffix(prompt_path.suffix + ".tmp")
+            temporary_prompt.write_text(
+                build_review_mining_llm_prompt(paper), encoding="utf-8"
+            )
+            temporary_prompt.replace(prompt_path)
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         output_path = (
             Path(args.output).expanduser()
@@ -449,6 +460,7 @@ def _mine_reviews(args: argparse.Namespace) -> int:
             "review_doi": paper.doi,
             "problem_count": len(problems),
             "output_file": str(output_path),
+            "llm_prompt_file": str(prompt_path) if prompt_path else None,
         }, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:
@@ -754,6 +766,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
         )
         hypothesis_gate = verify_hypothesis_evidence(
             findings, corpus,
+            review_doi=state.open_problem.review_doi,
         )
         combined_gate = _merge_gate_reports([review_gate, hypothesis_gate])
         provenance_report = combined_gate.to_dict()
@@ -1010,6 +1023,9 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     mine.add_argument("--extracted-paper", required=True, help="local ExtractedPaper JSON")
     mine.add_argument("--review-year", type=int, help="review publication year; defaults to current year")
     mine.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/open_problems.json")
+    mine.add_argument(
+        "--emit-llm-prompt", help="write the constrained local-span second-pass prompt to this path"
+    )
     mine.set_defaults(handler=defaults["mine-reviews"])
 
     verify = subparsers.add_parser("verify-gaps", help="verify review-derived gaps against later literature")
