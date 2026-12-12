@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor")
+COMMAND_NAMES = ("search", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -60,15 +60,18 @@ def _search(args: argparse.Namespace) -> int:
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         )
         engine = SearchEngine(config=config, run_root=args.output_root)
-        records = engine.search(
-            args.query,
-            year_from=args.year_from,
-            year_to=args.year_to,
-            journal=args.journal,
-            max_results=limit,
-            run_id=run_id,
-            output_root=args.output_root,
-        )
+        search_options = {
+            "year_from": args.year_from,
+            "year_to": args.year_to,
+            "journal": args.journal,
+            "max_results": limit,
+            "run_id": run_id,
+            "output_root": args.output_root,
+        }
+        # Preserve injected legacy SearchEngine handlers unless the opt-in flag is set.
+        if bool(getattr(args, "reviews_only", False)):
+            search_options["reviews_only"] = True
+        records = engine.search(args.query, **search_options)
         result_path = Path(args.output_root) / run_id / "search_results.json"
         print(json.dumps({
             "run_id": run_id,
@@ -387,6 +390,133 @@ def _audit(args: argparse.Namespace) -> int:
         return 1
 
 
+
+def _mine_reviews(args: argparse.Namespace) -> int:
+    """Extract local review open-problem candidates with source spans and provenance."""
+    try:
+        from find_problem.review_miner import extract_open_problems_from_review
+        from find_problem.schemas import ExtractedPaper
+
+        source_path = Path(args.extracted_paper).expanduser()
+        if not source_path.is_file():
+            raise FileNotFoundError(f"extracted paper not found: {source_path}")
+        paper = ExtractedPaper.from_dict(json.loads(source_path.read_text(encoding="utf-8")))
+        review_year = args.review_year or datetime.now(timezone.utc).year
+        problems = extract_open_problems_from_review(paper, review_year=review_year)
+        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        output_path = (
+            Path(args.output).expanduser()
+            if args.output else Path("runs") / run_id / "open_problems.json"
+        )
+        _write_json(output_path, {
+            "review_doi": paper.doi,
+            "review_year": review_year,
+            "problem_count": len(problems),
+            "problems": [item.to_dict() for item in problems],
+        })
+        print(json.dumps({
+            "review_doi": paper.doi,
+            "problem_count": len(problems),
+            "output_file": str(output_path),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"mine-reviews: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _read_optional_json(paths: Sequence[Path]) -> tuple[Any | None, Path | None]:
+    for path in paths:
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8")), path
+    return None, None
+
+
+def _verify_gaps(args: argparse.Namespace) -> int:
+    """Emit a post-review search plan or evaluate locally extracted later literature."""
+    try:
+        from find_problem.gap_verifier import build_gap_verification_queries, evaluate_gap_resolution
+        from find_problem.schemas import ExtractedPaper, FetchResult, OpenProblem
+
+        source = Path(args.problems).expanduser()
+        if not source.is_file():
+            raise FileNotFoundError(f"open problems file not found: {source}")
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        raw = payload if isinstance(payload, list) else (
+            payload.get("problems", payload.get("items", [])) if isinstance(payload, dict) else None
+        )
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("problems JSON must be a non-empty list or contain a problems list")
+        problems = [OpenProblem.from_dict(item) for item in raw]
+
+        run_id = args.run_id or (
+            datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+        )
+        if Path(run_id).name != run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
+            raise ValueError("--run-id must be a single safe path component")
+        run_dir = Path("runs") / run_id
+        extracted, extracted_path = _read_optional_json([
+            run_dir / "recent_extracted_papers.json",
+            run_dir / "latest_extracted_papers.json",
+            run_dir / "extracted_papers.json",
+        ])
+        fetched, fetch_path = _read_optional_json([run_dir / "fetch_results.json"])
+        resolutions, _ = _read_optional_json([run_dir / "gap_resolutions.json"])
+
+        paper_rows = extracted if isinstance(extracted, list) else (
+            extracted.get("papers", extracted.get("results", []))
+            if isinstance(extracted, dict) else []
+        )
+        fetch_rows = fetched if isinstance(fetched, list) else (
+            fetched.get("results", []) if isinstance(fetched, dict) else []
+        )
+        recent_papers = [ExtractedPaper.from_dict(row) for row in paper_rows]
+        fetch_results = [FetchResult.from_dict(row) for row in fetch_rows]
+        current_year = datetime.now(timezone.utc).year
+        query_plan = [{
+            "problem_id": problem.problem_id,
+            "queries": build_gap_verification_queries(problem, current_year=current_year),
+            "year_from": int(str(problem.review_year)[:4]),
+            "year_to": current_year,
+        } for problem in problems]
+
+        all_fetches_blocked = bool(fetch_results) and all(
+            str(getattr(item.main_status, "value", item.main_status)).upper()
+            in {"ACCESS_FAILED", "AUTH_EXPIRED"}
+            for item in fetch_results
+        )
+        evaluate_now = extracted_path is not None or (fetch_path is not None and all_fetches_blocked)
+        report: dict[str, Any] = {
+            "run_id": run_id,
+            "mode": "evaluation" if evaluate_now else "query_plan",
+            "query_plan": query_plan,
+        }
+        if evaluate_now:
+            report["results"] = [
+                evaluate_gap_resolution(
+                    problem, recent_papers, fetch_results or None, resolutions=resolutions,
+                ).to_dict()
+                for problem in problems
+            ]
+        else:
+            report["note"] = (
+                "No recent extracted-paper corpus was found. Run the planned searches, fetch "
+                "and extract post-review literature into this run directory, then rerun."
+            )
+        output_path = Path(args.output).expanduser() if args.output else run_dir / "gap_report.json"
+        _write_json(output_path, report)
+        print(json.dumps({
+            "run_id": run_id,
+            "mode": report["mode"],
+            "problem_count": len(problems),
+            "output_file": str(output_path),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"verify-gaps: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
 def _doctor(args: argparse.Namespace) -> int:
     """Inspect local dependencies and configured UCAS session without exposing cookies."""
     import importlib.util
@@ -493,6 +623,8 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         "extract": _extract,
         "audit": _audit,
         "doctor": _doctor,
+        "mine-reviews": _mine_reviews,
+        "verify-gaps": _verify_gaps,
     }
     defaults.update(dict(handlers or {}))
 
@@ -511,6 +643,8 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     search.add_argument("--journal")
     search.add_argument("--run-id")
     search.add_argument("--output-root", default="runs")
+    search.add_argument("--reviews-only", action="store_true",
+                         help="restrict results to review/perspective/outlook-style publications")
     search.set_defaults(handler=defaults["search"])
 
     fetch = subparsers.add_parser("fetch", help="retrieve an article and its supplementary information")
@@ -552,6 +686,18 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     audit.add_argument("--extracted-paper", help="optional ExtractedPaper JSON input")
     audit.add_argument("--output-dir", default="runs/audits")
     audit.set_defaults(handler=defaults["audit"])
+
+    mine = subparsers.add_parser("mine-reviews", help="extract review-derived open research problems")
+    mine.add_argument("--extracted-paper", required=True, help="local ExtractedPaper JSON")
+    mine.add_argument("--review-year", type=int, help="review publication year; defaults to current year")
+    mine.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/open_problems.json")
+    mine.set_defaults(handler=defaults["mine-reviews"])
+
+    verify = subparsers.add_parser("verify-gaps", help="verify review-derived gaps against later literature")
+    verify.add_argument("--problems", required=True, help="open_problems.json")
+    verify.add_argument("--run-id", help="run directory with extracted later papers and fetch outcomes")
+    verify.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/gap_report.json")
+    verify.set_defaults(handler=defaults["verify-gaps"])
 
     doctor = subparsers.add_parser("doctor", help="check local runtime and UCAS WebVPN readiness")
     doctor.add_argument("--config", help="optional source config YAML path")

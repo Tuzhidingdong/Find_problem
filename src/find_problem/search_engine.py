@@ -23,6 +23,16 @@ PUBMED_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 EUROPE_PMC_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 
+_REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
+
+def _is_review_like(metadata_type: Any, title: str) -> bool:
+    """Identify review-like records from type metadata or title wording."""
+    if _REVIEW_TITLE_RE.search(title or ""):
+        return True
+    values = ([str(value) for value in metadata_type]
+              if isinstance(metadata_type, (list, tuple, set)) else [str(metadata_type or "")])
+    return any(_REVIEW_TITLE_RE.search(value) for value in values)
+
 
 def normalize_doi(value: Any) -> str:
     """Return a canonical lowercase DOI, independent of URL/prefix/case formatting."""
@@ -119,8 +129,10 @@ class SearchEngine:
         return response.json()
 
     def _openalex(self, query: str, year_from: int | None,
-                  year_to: int | None, limit: int) -> list[PaperRecord]:
+                  year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         filters = []
+        if reviews_only:
+            filters.append("type:review")
         if year_from is not None:
             filters.append(f"from_publication_date:{int(year_from)}-01-01")
         if year_to is not None:
@@ -168,7 +180,7 @@ class SearchEngine:
         return records
 
     def _crossref(self, query: str, year_from: int | None,
-                  year_to: int | None, limit: int) -> list[PaperRecord]:
+                  year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         filters = []
         if year_from is not None:
             filters.append(f"from-pub-date:{int(year_from)}")
@@ -182,6 +194,8 @@ class SearchEngine:
         for item in (data.get("message") or {}).get("items", []):
             title = _as_text((item.get("title") or [None])[0])
             if title == NOT_REPORTED:
+                continue
+            if reviews_only and not _is_review_like(item.get("type"), title):
                 continue
             authors = []
             for author in item.get("author") or []:
@@ -208,8 +222,10 @@ class SearchEngine:
         return records
 
     def _pubmed(self, query: str, year_from: int | None,
-                year_to: int | None, limit: int) -> list[PaperRecord]:
+                year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         terms = [f"({query})"]
+        if reviews_only:
+            terms.append("Review[pt]")
         if year_from is not None or year_to is not None:
             start = f"{year_from or 1800}/01/01"
             end = f"{year_to or date.today().year}/12/31"
@@ -257,7 +273,7 @@ class SearchEngine:
         return records
 
     def _europe_pmc(self, query: str, year_from: int | None,
-                    year_to: int | None, limit: int) -> list[PaperRecord]:
+                    year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         terms = [f"({query})"]
         if year_from is not None:
             terms.append(f"FIRST_PDATE:[{int(year_from)} TO {int(year_to or 2100)}]")
@@ -271,6 +287,8 @@ class SearchEngine:
         for item in (data.get("resultList") or {}).get("result", []):
             title = _as_text(item.get("title"))
             if title == NOT_REPORTED:
+                continue
+            if reviews_only and not _is_review_like(item.get("pubTypeList") or item.get("type"), title):
                 continue
             urls = []
             pmcid = item.get("pmcid")
@@ -365,6 +383,7 @@ class SearchEngine:
         max_results: int = 20,
         run_id: str | None = None,
         output_root: str | Path | None = None,
+        reviews_only: bool = False,
     ) -> list[PaperRecord]:
         """Search all enabled metadata APIs, deduplicate, and save runs/<run_id>/search_results.json."""
         if not isinstance(query, str) or not query.strip():
@@ -377,13 +396,17 @@ class SearchEngine:
         if Path(run_id).name != run_id or "/" in run_id or "\\" in run_id or run_id in (".", ".."):
             raise ValueError("run_id must be a single safe path component")
         providers = [
-            ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results)),
-            ("Crossref", lambda: self._crossref(query, year_from, year_to, max_results)),
-            ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results)),
-            ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results)),
+            ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results, reviews_only)),
+            ("Crossref", lambda: self._crossref(query, year_from, year_to, max_results, reviews_only)),
+            ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only)),
+            ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only)),
         ]
         if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
-            providers.append(("SemanticScholar", lambda: self._semantic_scholar(query, max_results)))
+            providers.append(("SemanticScholar", lambda: (
+                [record for record in self._semantic_scholar(query, max_results)
+                 if _is_review_like(None, record.title)] if reviews_only
+                else self._semantic_scholar(query, max_results)
+            )))
         raw_records: list[PaperRecord] = []
         self.last_errors = {}
         for name, provider in providers:
@@ -412,7 +435,8 @@ class SearchEngine:
         payload = {
             "run_id": run_id,
             "query": query,
-            "filters": {"year_from": year_from, "year_to": year_to, "journal": journal},
+            "filters": {"year_from": year_from, "year_to": year_to, "journal": journal,
+                        "reviews_only": reviews_only},
             "providers": [name for name, _ in providers],
             "provider_errors": self.last_errors,
             "result_count": len(filtered),
