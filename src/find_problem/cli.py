@@ -151,13 +151,25 @@ def _fetch(args: argparse.Namespace) -> int:
             } if isinstance(paper_data, dict) else {}
             paper = PaperRecord.from_dict({"doi": doi, **paper_fields}) if len(paper_fields) > 1 else None
             try:
-                result = fetcher.fetch(
-                    doi, output_dir, paper=paper, include_si=args.include_si,
-                    require_pdf=args.require_pdf, oa_only=args.oa_only,
-                    max_vpn_downloads=args.max_vpn_downloads,
-                    cdp_html=bool(getattr(args, "cdp_html", False) or getattr(args, "save_figures", False)),
-                    save_figures=bool(getattr(args, "save_figures", False)),
+                fetch_options = {
+                    "paper": paper,
+                    "include_si": args.include_si,
+                    "require_pdf": args.require_pdf,
+                    "oa_only": args.oa_only,
+                    "max_vpn_downloads": args.max_vpn_downloads,
+                }
+                cdp_html = bool(
+                    getattr(args, "cdp_html", False) or getattr(args, "save_figures", False)
                 )
+                save_figures = bool(getattr(args, "save_figures", False))
+                # Keep the injected/legacy fetcher call contract unchanged unless a new
+                # CDP feature is explicitly requested.
+                if cdp_html or save_figures:
+                    fetch_options.update({
+                        "cdp_html": cdp_html,
+                        "save_figures": save_figures,
+                    })
+                result = fetcher.fetch(doi, output_dir, **fetch_options)
             except Exception as exc:
                 result = FetchResult(
                     doi=doi,
