@@ -18,7 +18,10 @@ _SIGNAL_RE = re.compile(
     r"open\s+(?:question|problem|issue)|poorly\s+understood|bottleneck|"
     r"lack\s+of\s+consensus|future\s+work\s+should|unresolved|still\s+lacks?|"
     r"remains?\s+unclear|remains?\s+unknown|limited\s+understanding|"
-    r"not\s+yet\s+understood|remains?\s+unexplored"
+    r"not\s+yet\s+understood|remains?\s+unexplored|"
+    r"controversial|debated|elusive|ambiguity|ambiguous|discrepancy|contradictory|"
+    r"difficult\s+to\s+distinguish|hinders?|critical\s+barrier|key\s+challenge|"
+    r"urgent\s+need|far\s+from\s+clear|remains?\s+elusive|still\s+debated"
     r")\b",
     re.I,
 )
