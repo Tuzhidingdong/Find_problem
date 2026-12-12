@@ -150,7 +150,6 @@ def test_rendered_cdp_html_and_figure_harvesting_use_zero_pdf_quota(tmp_path, do
     assert result.main_status.value == "OK"
     assert result.method_used == "Tier2_Edge_CDP_HTML"
     assert Path(result.main_html_path).is_file()
-    image = tmp_path / f"{doi.replace('/', '_').replace('.', '_')}_figures" / "fig_1_full_pdf.png"
     # Use the exact DOI slug rule used by LiteratureFetcher.
     from find_problem.fetcher import _slug
     image = tmp_path / f"{_slug(doi)}_figures" / "fig_1_full_pdf.png"
