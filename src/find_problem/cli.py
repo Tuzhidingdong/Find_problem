@@ -648,8 +648,8 @@ def _loop_submit(args: argparse.Namespace) -> int:
             args.target_system,
             findings=findings,
             gate_scores=scores,
-            gate_rationales=score_payload.get("rationales", {}),
-            gate_evidence=score_payload.get("evidence", {}),
+            gate_rationales=score_payload.get("gate_rationales", score_payload.get("rationales", {})),
+            gate_evidence=score_payload.get("gate_evidence", score_payload.get("evidence", {})),
         )
         audit_result = matrix.to_dict()
         physical_precheck = (
