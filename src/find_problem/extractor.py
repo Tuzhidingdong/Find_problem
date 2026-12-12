@@ -485,7 +485,7 @@ class LiteratureExtractor:
                 if not asset_root.is_dir():
                     raise FileNotFoundError(f"figure asset directory not found: {asset_root}")
                 for item in figures:
-                    match = re.match(r"^(?:Figure|Fig\\.?|Scheme)\\s*(\\d+)\\b", item.label, re.I)
+                    match = re.match(r"^(?:Figure|Fig\.?|Scheme)\s*(\d+)\b", item.label, re.I)
                     if item.kind == "figure" and match:
                         asset = asset_root / f"fig_{int(match.group(1))}_full_pdf.png"
                         if not asset.is_file():
