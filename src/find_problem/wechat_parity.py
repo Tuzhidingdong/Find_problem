@@ -406,15 +406,16 @@ def export_wechat_bundle(
             if _SECTION_RE.match(text):
                 current = {"title": text, "paragraphs": []}
                 sections.append(current)
-            continue
-        if kind in {"paragraph", "title"}:
-            markdown_blocks.append(text)
-            if kind == "paragraph":
-                normalized = _SECTION_RE.match(heading.strip())
-                heading_name = normalized.group(1).casefold() if normalized else heading.casefold()
-                if heading_name in {"abstract"}:
-                    abstract_parts.append(text)
+            else:
                 current["paragraphs"].append(text)
+            continue
+        if kind == "paragraph":
+            markdown_blocks.append(text)
+            normalized = _SECTION_RE.match(heading.strip())
+            heading_name = normalized.group(1).casefold() if normalized else heading.casefold()
+            if heading_name == "abstract":
+                abstract_parts.append(text)
+            current["paragraphs"].append(text)
 
     figure_records: list[dict[str, Any]] = []
     seen_ids: set[int] = set()
