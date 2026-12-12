@@ -477,11 +477,26 @@ def verify_open_problem(
         # UNRESOLVED results should not contain source records that the verifier treats as a
         # positive solution; retaining such records would make the status internally unclear.
         for source in gap_result.provenance:
-            if _norm_doi(source.doi) not in checked:
+            source_doi = _norm_doi(source.doi)
+            if source_doi not in checked:
                 violations.append(GateViolation(
                     "GAP_PROVENANCE_DOI_NOT_CHECKED",
                     "GapCheckResult provenance includes a DOI not listed among checked papers.",
                     problem.statement, source.doi,
+                ))
+                continue
+            source_paper = paper_index.get(source_doi)
+            source_coordinate = (
+                source_doi, str(source.section).strip(), str(source.figure_table).strip()
+            )
+            if source_paper is None or not any(
+                coordinate == source_coordinate
+                for coordinate, _, _ in _source_texts(source_paper)
+            ):
+                violations.append(GateViolation(
+                    "GAP_PROVENANCE_COORDINATE_NOT_VERIFIED",
+                    "GapCheckResult latest-literature DOI/section/figure coordinates are absent from the extracted corpus.",
+                    problem.statement, source.doi, source.section,
                 ))
 
     fetch_map = _fetch_index(fetch_results)
