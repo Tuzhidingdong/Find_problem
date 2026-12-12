@@ -700,3 +700,47 @@ def verify_hypothesis_evidence(
         checked_claims=claim_report.checked_claims,
         corpus_dois=claim_report.corpus_dois,
     )
+
+
+
+def verify_scoop_audit(scoop_audit: Mapping[str, Any], *, mechanism: str) -> GateReport:
+    """Require an executed mechanism-relevant search before high-confidence promotion."""
+    violations: list[GateViolation] = []
+    if not isinstance(scoop_audit, Mapping):
+        return GateReport(False, [GateViolation(
+            "SCOOP_AUDIT_INVALID", "Scoop audit must be a JSON object."
+        )])
+    queries = scoop_audit.get("queries_executed")
+    if not isinstance(queries, list) or not any(
+        isinstance(query, str) and query.strip() for query in queries
+    ):
+        violations.append(GateViolation(
+            "SCOOP_QUERIES_MISSING",
+            "The scoop audit contains no executed wide-net literature queries."
+        ))
+    stop = {
+        "the", "and", "for", "with", "from", "that", "this", "via", "based",
+        "mechanism", "process", "system", "effect", "study", "using", "role",
+    }
+    mechanism_terms = {
+        token for token in re.findall(r"[a-z0-9]+", str(mechanism or "").casefold())
+        if len(token) > 2 and token not in stop
+    }
+    related = False
+    if isinstance(queries, list) and mechanism_terms:
+        required_overlap = min(2, len(mechanism_terms))
+        for query in queries:
+            if not isinstance(query, str):
+                continue
+            query_terms = set(re.findall(r"[a-z0-9]+", query.casefold()))
+            if len(mechanism_terms.intersection(query_terms)) >= required_overlap:
+                related = True
+                break
+    if not related:
+        violations.append(GateViolation(
+            "SCOOP_MECHANISM_QUERY_MISSING",
+            "No executed scoop query independently contains the core terms of this hypothesis mechanism."
+        ))
+    return GateReport(
+        passed=not violations, violations=violations, checked_claims=0, corpus_dois=[],
+    )

@@ -186,7 +186,10 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
         FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"}),
     ])
     vpn = FakeVPN(vpn_http, events=timeline)
-    fetcher = LiteratureFetcher(session=oa, vpn_session=vpn, min_pdf_bytes=100)
+    fetcher = LiteratureFetcher(
+        config={"vpn": {"quota_file": str(tmp_path / "isolated-vpn-quota.json")}},
+        session=oa, vpn_session=vpn, min_pdf_bytes=100,
+    )
     paper = PaperRecord(doi="10.1021/example", open_access_pdf="https://oa.test/article.pdf")
 
     result = fetcher.fetch("10.1021/example", tmp_path, paper=paper, include_si=False)

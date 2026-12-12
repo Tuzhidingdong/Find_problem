@@ -36,6 +36,7 @@ def save_loop_state(state: HypothesisLoopState, path: str | Path | None = None) 
         ("_recent_papers", "recent_papers"),
         ("_fetch_results", "fetch_results"),
         ("_attempt_details", "attempt_details"),
+        ("_scoop_audit", "scoop_audit"),
     ):
         value = getattr(state, attribute, None)
         if value is not None:
@@ -58,6 +59,7 @@ def load_loop_state(path: str | Path) -> HypothesisLoopState:
     setattr(state, "_recent_papers", payload.get("recent_papers", []))
     setattr(state, "_fetch_results", payload.get("fetch_results", []))
     setattr(state, "_attempt_details", payload.get("attempt_details", {}))
+    setattr(state, "_scoop_audit", payload.get("scoop_audit"))
     return state
 
 def init_loop(problem: OpenProblem, *, max_attempts: int = 3, state_path: Path) -> HypothesisLoopState:

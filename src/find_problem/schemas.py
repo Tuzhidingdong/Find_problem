@@ -81,6 +81,7 @@ class PaperRecord:
     open_access_pdf: str = NOT_REPORTED
     si_urls: list[str] | str = NOT_REPORTED
     source: str = NOT_REPORTED
+    is_preprint: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -271,6 +272,55 @@ class FalsificationItem:
             counter_evidence=data["counter_evidence"],
             provenance=[Provenance.from_dict(item) for item in data["provenance"]],
             verdict=data.get("verdict", FalsificationVerdict.OPEN),
+        )
+
+
+@dataclass
+class ScoopAuditSummary:
+    """Persisted two-stage literature novelty audit for one hypothesis."""
+
+    hypothesis_id: str
+    queries_executed: list[str] = field(default_factory=list)
+    total_candidates_screened: int = 0
+    preprint_candidates_screened: int = 0
+    nearest_competitors: list[dict[str, Any]] = field(default_factory=list)
+    blind_spot_dois: list[str] = field(default_factory=list)
+    coverage_sufficient: bool = False
+
+    def __post_init__(self) -> None:
+        _require_non_empty_text(self.hypothesis_id, "ScoopAuditSummary.hypothesis_id")
+        if not isinstance(self.queries_executed, list) or not all(
+            isinstance(item, str) and item.strip() for item in self.queries_executed
+        ):
+            raise TypeError("ScoopAuditSummary.queries_executed must contain non-empty query strings")
+        for name in ("total_candidates_screened", "preprint_candidates_screened"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"ScoopAuditSummary.{name} must be a non-negative integer")
+        if not isinstance(self.nearest_competitors, list) or not all(
+            isinstance(item, dict) for item in self.nearest_competitors
+        ):
+            raise TypeError("ScoopAuditSummary.nearest_competitors must be a list of objects")
+        if not isinstance(self.blind_spot_dois, list) or not all(
+            isinstance(item, str) and item.strip() for item in self.blind_spot_dois
+        ):
+            raise TypeError("ScoopAuditSummary.blind_spot_dois must contain non-empty DOI strings")
+        if not isinstance(self.coverage_sufficient, bool):
+            raise TypeError("ScoopAuditSummary.coverage_sufficient must be a boolean")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScoopAuditSummary":
+        return cls(
+            hypothesis_id=data["hypothesis_id"],
+            queries_executed=list(data.get("queries_executed", [])),
+            total_candidates_screened=int(data.get("total_candidates_screened", 0)),
+            preprint_candidates_screened=int(data.get("preprint_candidates_screened", 0)),
+            nearest_competitors=list(data.get("nearest_competitors", [])),
+            blind_spot_dois=list(data.get("blind_spot_dois", [])),
+            coverage_sufficient=bool(data.get("coverage_sufficient", False)),
         )
 
 
