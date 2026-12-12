@@ -1,0 +1,225 @@
+import json
+from pathlib import Path
+
+from find_problem.cli import main
+from find_problem.schemas import (
+    ExtractedPaper, GapCheckResult, OpenProblem, PaperSection, Provenance,
+    ResolutionStatus,
+)
+
+
+VECTORS = (
+    "direct_counterexamples",
+    "blank_controls_and_extreme_limits",
+    "adjacent_field_prior_art",
+    "recent_theoretical_scoops",
+)
+
+
+def _write(path: Path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def _fixtures(tmp_path):
+    review_doi = "10.2000/review"
+    latest_doi = "10.2000/latest"
+    review_source = Provenance(review_doi, "Outlook", "Figure 2")
+    review_excerpt = "The cause of long-term degradation under practical cycling remains unknown."
+    problem = OpenProblem(
+        problem_id="OP-e2e",
+        statement=review_excerpt,
+        field_context="electrochemical energy storage",
+        review_doi=review_doi,
+        review_year=2022,
+        provenance=review_source,
+        source_excerpt=review_excerpt,
+    )
+    review_paper = ExtractedPaper(
+        doi=review_doi,
+        sections=[PaperSection("Outlook", "Open question: " + review_excerpt, review_source)],
+    )
+    latest_source = Provenance(latest_doi, "Results", "Figure 1")
+    latest_paper = ExtractedPaper(
+        doi=latest_doi,
+        sections=[PaperSection(
+            "Results", "A recent study reports capacity loss but does not identify the causal pathway.",
+            latest_source,
+        )],
+    )
+    gap = GapCheckResult(
+        problem_id=problem.problem_id,
+        status=ResolutionStatus.UNRESOLVED,
+        search_window="2022-2026",
+        checked_dois=[latest_doi],
+        answer_summary="No verified post-review paper resolves the original question.",
+        provenance=[],
+    )
+
+    hypothesis_doi = "10.2000/hypothesis"
+    evidence_rows = []
+    hypothesis_sections = []
+    for index, vector in enumerate(VECTORS, start=1):
+        quote = f"Source-backed observation {index}: the measured response is reproducible."
+        source = Provenance(hypothesis_doi, "Results", f"Figure {index}")
+        hypothesis_sections.append(PaperSection("Results", quote, source))
+        evidence_rows.append({
+            "claim": quote,
+            "source_excerpt": quote,
+            "provenance": source.to_dict(),
+        })
+    hypothesis_paper = ExtractedPaper(doi=hypothesis_doi, sections=hypothesis_sections)
+
+    findings = {
+        vector: {
+            "status": "REVIEWED",
+            "search_date": "2026-12-12",
+            "sources": ["Crossref", "OpenAlex"],
+            "inspected_records": [hypothesis_doi],
+            "findings": f"Inspected evidence for {vector}; no contradictory mechanism found.",
+            "evidence": [evidence_rows[index]],
+            "provenance": [evidence_rows[index]["provenance"]],
+            "access_status": "OK",
+            "decision": "NO_KILL",
+        }
+        for index, vector in enumerate(VECTORS)
+    }
+    scores = {
+        "scores": {
+            "Explanatory Power": 4,
+            "Paradigm Shift": 4,
+            "Falsifiable Prediction": 5,
+        },
+        "rationales": {
+            "Explanatory Power": "One causal model explains the observed trend.",
+            "Paradigm Shift": "The mechanism supplies a distinct causal account.",
+            "Falsifiable Prediction": "A quantitative isotope-control prediction is testable.",
+        },
+        "evidence": {
+            "Explanatory Power": ["Reconciles the observed trend and limits."],
+            "Paradigm Shift": ["Distinguishes the mechanism from prior models."],
+            "Falsifiable Prediction": ["Predicts a measurable isotope-control response."],
+        },
+        "physical_precheck": {
+            "passed": True,
+            "summary": "The proposed defect-mediated pathway is energetically plausible.",
+        },
+        "falsifiable_experimental_prediction": (
+            "An isotope-labelled blank control will reduce the normalized rate by 20%."
+        ),
+    }
+    return problem, review_paper, latest_paper, gap, hypothesis_paper, findings, scores
+
+
+def test_e2e_blank_control_kills_v1_and_v2_is_the_only_finalist(tmp_path, capsys):
+    (problem, review, latest, gap, hypothesis_paper, findings, scores) = _fixtures(tmp_path)
+    gap_report = _write(tmp_path / "gap_report.json", {
+        "mode": "evaluation",
+        "problems": [problem.to_dict()],
+        "results": [gap.to_dict()],
+        "review_paper": review.to_dict(),
+        "recent_papers": [latest.to_dict()],
+        "fetch_results": [],
+    })
+    loops_dir = tmp_path / "runs" / "e2e" / "loops"
+
+    assert main([
+        "loop", "init", "--gap-report", str(gap_report),
+        "--output-dir", str(loops_dir), "--max-attempts", "3",
+    ]) == 0
+    loop_state = loops_dir / "OP-e2e.loop.json"
+    assert loop_state.is_file()
+
+    extracted_path = _write(tmp_path / "hypothesis_paper.json", hypothesis_paper.to_dict())
+    v1_findings = json.loads(json.dumps(findings))
+    v1_findings["blank_controls_and_extreme_limits"]["decision"] = "FALSIFIED"
+    v1_findings["blank_controls_and_extreme_limits"]["findings"] = (
+        "The blank control reproduces the measured effect, disproving the causal role."
+    )
+    findings_path = _write(tmp_path / "v1_findings.json", {
+        "findings": v1_findings,
+        "physical_precheck": {"passed": True, "summary": "Basic thermodynamic plausibility passed."},
+    })
+    scores_path = _write(tmp_path / "gate_scores.json", scores)
+
+    result_v1 = main([
+        "loop", "submit", "--state", str(loop_state),
+        "--hypothesis-id", "H1_v1",
+        "--claim", "Surface adsorption is the dominant cause of the observed degradation.",
+        "--mechanism", "Surface adsorption controls the degradation pathway.",
+        "--target-system", "electrode under practical cycling",
+        "--extracted-paper", str(extracted_path),
+        "--findings", str(findings_path),
+        "--gate-scores", str(scores_path),
+    ])
+    assert result_v1 == 1
+    capsys.readouterr()
+    state_after_v1 = json.loads(loop_state.read_text(encoding="utf-8"))
+    assert state_after_v1["status"] == "ITERATING"
+    assert len(state_after_v1["banned_directions"]) == 1
+    assert "blank_controls_and_extreme_limits" in state_after_v1["banned_directions"][0]
+    assert "blank control reproduces" in state_after_v1["banned_directions"][0].lower()
+
+    v2_findings = json.loads(json.dumps(findings))
+    findings_v2_path = _write(tmp_path / "v2_findings.json", {
+        "findings": v2_findings,
+        "physical_precheck": scores["physical_precheck"],
+        "falsifiable_experimental_prediction": scores["falsifiable_experimental_prediction"],
+    })
+    result_v2 = main([
+        "loop", "submit", "--state", str(loop_state),
+        "--hypothesis-id", "H1_v2",
+        "--claim", "Bulk defect-mediated transport controls the degradation pathway.",
+        "--mechanism", "Bulk defect-mediated transport, distinct from surface adsorption.",
+        "--target-system", "electrode under practical cycling",
+        "--extracted-paper", str(extracted_path),
+        "--findings", str(findings_v2_path),
+        "--gate-scores", str(scores_path),
+    ])
+    assert result_v2 == 0
+    capsys.readouterr()
+    state_after_v2 = json.loads(loop_state.read_text(encoding="utf-8"))
+    assert state_after_v2["status"] == "SURVIVED"
+    assert state_after_v2["finalist_hypothesis_id"] == "H1_v2"
+    assert len(state_after_v2["attempts"]) == 2
+
+    report_path = tmp_path / "runs" / "e2e" / "final_hypotheses_report.md"
+    assert main([
+        "report", "--loops-dir", str(loops_dir), "--output", str(report_path),
+    ]) == 0
+    report = report_path.read_text(encoding="utf-8")
+    assert "## Finalist: H1_v2" in report
+    assert "## Finalist: H1_v1" not in report
+    assert "Bulk defect-mediated transport" in report
+    assert "Bulk defect-mediated transport controls" in report
+    assert "blank control reproduces" in report.lower()
+    assert "10.2000/hypothesis" in report
+    assert "Figure 4" in report
+
+
+def test_e2e_loop_init_rejects_blocked_access_gap(tmp_path, capsys):
+    problem, review, latest, gap, *_ = _fixtures(tmp_path)
+    blocked = GapCheckResult(
+        problem_id=problem.problem_id,
+        status=ResolutionStatus.BLOCKED_ACCESS,
+        search_window="2022-2026",
+        checked_dois=[latest.doi],
+        answer_summary="All later full-text records were inaccessible.",
+        provenance=[],
+    )
+    gap_report = _write(tmp_path / "blocked.json", {
+        "mode": "evaluation",
+        "problems": [problem.to_dict()],
+        "results": [blocked.to_dict()],
+        "review_paper": review.to_dict(),
+        "recent_papers": [latest.to_dict()],
+        "fetch_results": [],
+    })
+    result = main([
+        "loop", "init", "--gap-report", str(gap_report),
+        "--output-dir", str(tmp_path / "loops"),
+    ])
+    assert result == 1
+    assert not list((tmp_path / "loops").glob("*.loop.json")) if (tmp_path / "loops").exists() else True
+    capsys.readouterr()
