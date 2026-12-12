@@ -1,0 +1,247 @@
+from pathlib import Path
+
+from find_problem.hypothesis_loop import (
+    build_next_hypothesis_prompt,
+    init_loop,
+    load_loop_state,
+    record_attempt,
+    render_final_report,
+)
+from find_problem.provenance_gate import verify_open_problem, verify_hypothesis_evidence
+from find_problem.schemas import (
+    ExtractedPaper, GapCheckResult, LoopStatus, OpenProblem, PaperSection,
+    Provenance, ResolutionStatus,
+)
+
+
+def _problem_and_sources():
+    review_doi = "10.1000/review-loop"
+    latest_doi = "10.1000/latest-loop"
+    review_prov = Provenance(review_doi, "Outlook", "Figure 2")
+    excerpt = "The origin of long-term degradation remains unresolved under practical cycling."
+    problem = OpenProblem(
+        problem_id="OP-loop-test",
+        statement=excerpt,
+        field_context="battery degradation",
+        review_doi=review_doi,
+        review_year=2022,
+        provenance=review_prov,
+        source_excerpt=excerpt,
+    )
+    review = ExtractedPaper(
+        doi=review_doi,
+        sections=[PaperSection("Outlook", "Prior context. " + excerpt, review_prov)],
+    )
+    latest_prov = Provenance(latest_doi, "Results", "Figure 1")
+    latest = ExtractedPaper(
+        doi=latest_doi,
+        sections=[PaperSection(
+            "Results",
+            "The latest study reports a measurable degradation trend but does not resolve its origin.",
+            latest_prov,
+        )],
+    )
+    gap = GapCheckResult(
+        problem_id=problem.problem_id,
+        status=ResolutionStatus.UNRESOLVED,
+        search_window="2022-2026",
+        checked_dois=[latest_doi],
+        answer_summary="The checked post-review paper does not resolve the stated mechanism.",
+        provenance=[],
+    )
+    return problem, review, latest, gap
+
+
+def _surviving_audit():
+    return {
+        "overall_survives": True,
+        "matrix": [
+            {
+                "attack_vector": key,
+                "status": "REVIEWED",
+                "decision": "NO_KILL",
+                "findings": f"No disqualifying evidence in {key}.",
+                "evidence": [f"Checked {key} evidence."],
+                "provenance": [{
+                    "doi": "10.1000/hypothesis",
+                    "section": "Results",
+                    "figure_table": "Figure 1",
+                }],
+            }
+            for key in (
+                "direct_counterexamples",
+                "blank_controls_and_extreme_limits",
+                "adjacent_field_prior_art",
+                "recent_theoretical_scoops",
+            )
+        ],
+        "finalist_gates": [
+            {"name": name, "score": 4, "maximum": 5, "passed": True, "status": "PASS",
+             "rationale": "Evidence supports the gate."}
+            for name in ("Explanatory Power", "Paradigm Shift", "Falsifiable Prediction")
+        ],
+    }
+
+
+def test_init_record_failure_prompt_and_reload_round_trip(tmp_path):
+    problem, review, latest, gap = _problem_and_sources()
+    path = tmp_path / "loops" / "OP-loop-test.loop.json"
+    state = init_loop(problem, max_attempts=2, state_path=path)
+    state._review_paper = review.to_dict()
+    state._recent_papers = [latest.to_dict()]
+    state._gap_check_result = gap.to_dict()
+
+    state._pending_attempt_details = {"hypothesis_id": "H1_v1"}
+    state = record_attempt(
+        state,
+        statement="A surface-only adsorption mechanism explains the degradation.",
+        mechanism_summary="Surface adsorption is the dominant degradation pathway.",
+        target_system="battery electrode",
+        audit_result={
+            "overall_survives": False,
+            "matrix": [{
+                "attack_vector": "blank_controls_and_extreme_limits",
+                "status": "REVIEWED",
+                "decision": "FALSIFIED",
+                "findings": "The blank control reproduces the measured signal.",
+            }],
+        },
+        provenance_passed=True,
+    )
+    assert state.status is LoopStatus.ITERATING
+    assert "blank_controls_and_extreme_limits" in state.attempts[0].kill_stage
+    assert any("Surface adsorption" in item and "blank control" in item.lower()
+               for item in state.banned_directions)
+
+    reloaded = load_loop_state(path)
+    prompt = build_next_hypothesis_prompt(reloaded)
+    assert problem.source_excerpt in prompt
+    assert problem.review_doi in prompt
+    assert "Surface adsorption" in prompt
+    assert "do not repeat" in prompt.lower()
+    assert reloaded._gap_check_result["status"] == "UNRESOLVED"
+
+
+def test_only_overall_audit_and_provenance_pass_can_survive(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    state = init_loop(problem, state_path=tmp_path / "state.json")
+    state._pending_attempt_details = {"hypothesis_id": "H1_v1"}
+    state = record_attempt(
+        state, statement="candidate", mechanism_summary="mechanism", target_system="system",
+        audit_result={"overall_survives": True}, provenance_passed=False,
+    )
+    assert state.status is LoopStatus.ITERATING
+    assert state.attempts[0].kill_stage == "PROVENANCE_GATE"
+    assert state.finalist_hypothesis_id is None
+
+    state._pending_attempt_details = {"hypothesis_id": "H1_v2"}
+    state = record_attempt(
+        state, statement="candidate v2", mechanism_summary="different mechanism",
+        target_system="system", audit_result=_surviving_audit(), provenance_passed=True,
+    )
+    assert state.status is LoopStatus.SURVIVED
+    assert state.finalist_hypothesis_id == "H1_v2"
+
+
+def test_max_attempts_transitions_to_exhausted(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    state = init_loop(problem, max_attempts=1, state_path=tmp_path / "state.json")
+    state._pending_attempt_details = {"hypothesis_id": "H1_v1"}
+    state = record_attempt(
+        state, statement="candidate", mechanism_summary="failed mechanism",
+        target_system="system", audit_result={"overall_survives": False},
+        provenance_passed=True,
+    )
+    assert state.status is LoopStatus.EXHAUSTED
+    assert len(state.attempts) == 1
+
+
+def test_survivor_report_excludes_killed_candidates_from_finalist_body(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    state = init_loop(problem, max_attempts=2, state_path=tmp_path / "state.json")
+    state._pending_attempt_details = {"hypothesis_id": "H1_v1"}
+    state = record_attempt(
+        state, statement="v1 claim", mechanism_summary="surface adsorption",
+        target_system="system",
+        audit_result={"overall_survives": False, "matrix": [{
+            "attack_vector": "blank_controls_and_extreme_limits",
+            "decision": "FALSIFIED", "findings": "Blank control reproduces effect.",
+        }]},
+        provenance_passed=True,
+    )
+    state._pending_attempt_details = {
+        "hypothesis_id": "H1_v2",
+        "physical_precheck_summary": {"passed": True, "summary": "Energetically plausible."},
+        "experimental_prediction": "The isotope-labelled control shifts the rate by 20%.",
+        "provenance_report": {"passed": True, "corpus_dois": ["10.1000/hypothesis"]},
+    }
+    state = record_attempt(
+        state, statement="v2 claim", mechanism_summary="bulk defect-mediated transport",
+        target_system="system", audit_result=_surviving_audit(), provenance_passed=True,
+    )
+    report = render_final_report([state])
+    assert "## Finalist: H1_v2" in report
+    assert "## Finalist: H1_v1" not in report
+    assert "Energetically plausible" in report
+    assert "isotope-labelled control" in report
+    assert "10.1000/hypothesis" in report
+    assert "H1_v1" in report  # Rejected history remains in the compact appendix.
+    assert "Blank control reproduces effect" in report
+
+
+def test_report_emits_no_finalist_when_all_loops_are_rejected(tmp_path):
+    problem, _, _, _ = _problem_and_sources()
+    state = init_loop(problem, state_path=tmp_path / "state.json")
+    report = render_final_report([state])
+    assert "NO_FINALIST" in report
+    assert "| OP-loop-test | 0/3 | ITERATING | None |" in report
+
+
+def test_open_problem_gate_checks_review_excerpt_and_latest_checked_doi():
+    problem, review, latest, gap = _problem_and_sources()
+    report = verify_open_problem(problem, gap, review, [latest])
+    assert report.passed
+
+    fabricated = OpenProblem(
+        problem_id=problem.problem_id,
+        statement=problem.statement,
+        field_context=problem.field_context,
+        review_doi=problem.review_doi,
+        review_year=problem.review_year,
+        provenance=problem.provenance,
+        source_excerpt="This fabricated review sentence is not in the source.",
+    )
+    rejected = verify_open_problem(fabricated, gap, review, [latest])
+    assert not rejected.passed
+    assert any(item.code == "REVIEW_EXCERPT_NOT_VERIFIED" for item in rejected.violations)
+
+
+def test_hypothesis_evidence_gate_requires_all_four_verified_source_vectors():
+    doi = "10.1000/hypothesis"
+    paper = ExtractedPaper(
+        doi=doi,
+        sections=[PaperSection(
+            "Results", "The measured response increases under the tested condition.",
+            Provenance(doi, "Results", "Figure 1"),
+        )],
+    )
+    quote = "The measured response increases under the tested condition."
+    provenance = {"doi": doi, "section": "Results", "figure_table": "Figure 1"}
+    findings = {
+        key: {
+            "status": "REVIEWED", "search_date": "2026-12-12",
+            "sources": ["Crossref"], "inspected_records": [doi],
+            "access_status": "OK", "decision": "NO_KILL",
+            "evidence": [{"claim": quote, "source_excerpt": quote, "provenance": provenance}],
+            "provenance": [provenance],
+        }
+        for key in (
+            "direct_counterexamples",
+            "blank_controls_and_extreme_limits",
+            "adjacent_field_prior_art",
+            "recent_theoretical_scoops",
+        )
+    }
+    assert verify_hypothesis_evidence(findings, [paper]).passed
+    del findings["blank_controls_and_extreme_limits"]
+    assert not verify_hypothesis_evidence(findings, [paper]).passed
