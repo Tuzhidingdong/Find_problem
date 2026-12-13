@@ -324,6 +324,105 @@ class ScoopAuditSummary:
         )
 
 
+
+@dataclass
+class DimensionScore:
+    """Auditable raw and policy-capped score for one topic dimension."""
+
+    name: str
+    raw_score: int
+    capped_score: int
+    weight: float
+    cap_reason: str | None = None
+    rationale: str = ""
+    evidence_dois: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        _require_non_empty_text(self.name, "DimensionScore.name")
+        for field_name in ("raw_score", "capped_score"):
+            value = getattr(self, field_name)
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 5:
+                raise ValueError(f"DimensionScore.{field_name} must be an integer from 0 to 5")
+        if isinstance(self.weight, bool) or not isinstance(self.weight, (int, float)) or self.weight < 0:
+            raise ValueError("DimensionScore.weight must be a non-negative number")
+        _require_optional_text(self.cap_reason, "DimensionScore.cap_reason")
+        if not isinstance(self.rationale, str):
+            raise TypeError("DimensionScore.rationale must be a string")
+        if not isinstance(self.evidence_dois, list) or not all(
+            isinstance(doi, str) and doi.strip() for doi in self.evidence_dois
+        ):
+            raise TypeError("DimensionScore.evidence_dois must contain non-empty DOI strings")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "DimensionScore":
+        return cls(
+            name=data["name"],
+            raw_score=data["raw_score"],
+            capped_score=data["capped_score"],
+            weight=data["weight"],
+            cap_reason=data.get("cap_reason"),
+            rationale=data.get("rationale", ""),
+            evidence_dois=list(data.get("evidence_dois", [])),
+        )
+
+
+@dataclass
+class TopicScorecard:
+    """Weighted six-dimension topic decision, including objective blockers."""
+
+    hypothesis_id: str
+    problem_id: str
+    dimensions: list[DimensionScore]
+    weighted_total: float
+    recommendation: str
+    blocking_risks: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        _require_non_empty_text(self.hypothesis_id, "TopicScorecard.hypothesis_id")
+        _require_non_empty_text(self.problem_id, "TopicScorecard.problem_id")
+        if not isinstance(self.dimensions, list) or not all(
+            isinstance(item, DimensionScore) for item in self.dimensions
+        ):
+            raise TypeError("TopicScorecard.dimensions must contain DimensionScore objects")
+        if isinstance(self.weighted_total, bool) or not isinstance(
+            self.weighted_total, (int, float)
+        ) or not 0 <= self.weighted_total <= 100:
+            raise ValueError("TopicScorecard.weighted_total must be between 0 and 100")
+        if self.recommendation not in {"RECOMMEND", "CAUTION", "HOLD"}:
+            raise ValueError("TopicScorecard.recommendation must be RECOMMEND, CAUTION, or HOLD")
+        if not isinstance(self.blocking_risks, list) or not all(
+            isinstance(item, str) and item.strip() for item in self.blocking_risks
+        ):
+            raise TypeError("TopicScorecard.blocking_risks must contain non-empty strings")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "hypothesis_id": self.hypothesis_id,
+            "problem_id": self.problem_id,
+            "dimensions": [item.to_dict() for item in self.dimensions],
+            "weighted_total": float(self.weighted_total),
+            "recommendation": self.recommendation,
+            "blocking_risks": list(self.blocking_risks),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TopicScorecard":
+        return cls(
+            hypothesis_id=data["hypothesis_id"],
+            problem_id=data["problem_id"],
+            dimensions=[
+                item if isinstance(item, DimensionScore) else DimensionScore.from_dict(item)
+                for item in data.get("dimensions", [])
+            ],
+            weighted_total=float(data["weighted_total"]),
+            recommendation=data["recommendation"],
+            blocking_risks=list(data.get("blocking_risks", [])),
+        )
+
+
 SCHEMA_VERSION = "1.0"
 
 

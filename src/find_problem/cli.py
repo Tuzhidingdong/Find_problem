@@ -737,6 +737,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             verify_scoop_audit,
         )
         from find_problem.schemas import ExtractedPaper
+        from find_problem.topic_scorer import score_topic
 
         state = load_loop_state(args.state)
         corpus_rows: list[dict[str, Any]] = []
@@ -847,6 +848,29 @@ def _loop_submit(args: argparse.Namespace) -> int:
             audit_result.get("overall_survives") is True and combined_gate.passed
         )
 
+
+        topic_scores_payload = None
+        topic_scores_path = getattr(args, "topic_scores", None)
+        if topic_scores_path:
+            topic_scores_payload = _read_json_file(topic_scores_path)
+        elif isinstance(score_payload.get("topic_scores"), dict):
+            topic_scores_payload = score_payload["topic_scores"]
+        topic_scorecard = None
+        if topic_scores_payload is not None:
+            if not isinstance(topic_scores_payload, dict):
+                raise ValueError("--topic-scores must contain a JSON object")
+            if isinstance(topic_scores_payload.get("topic_scores"), dict):
+                topic_scores_payload = topic_scores_payload["topic_scores"]
+            topic_score_input = dict(topic_scores_payload)
+            topic_score_input.setdefault("hypothesis_id", args.hypothesis_id)
+            topic_score_input.setdefault("problem_id", state.problem_id)
+            topic_scorecard = score_topic(
+                topic_score_input,
+                scoop_audit=scoop_audit_payload,
+                physical_precheck=physical_precheck,
+                gate_results=audit_result.get("finalist_gates", []),
+            )
+
         state._pending_attempt_details = {
             "hypothesis_id": args.hypothesis_id,
             "physical_precheck": physical_precheck,
@@ -854,6 +878,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             "experimental_prediction": prediction,
             "provenance_report": provenance_report,
             "scoop_audit": scoop_audit_payload,
+            "topic_scorecard": topic_scorecard.to_dict() if topic_scorecard else None,
             "audit_report_path": None,
         }
         if scoop_audit_payload is not None:
@@ -875,6 +900,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             "kill_stage": state.attempts[-1].kill_stage,
             "kill_reason": state.attempts[-1].kill_reason,
             "provenance_passed": combined_gate.passed,
+            "topic_scorecard": topic_scorecard.to_dict() if topic_scorecard else None,
         }
         if state.status.value == "ITERATING":
             response["next_prompt"] = build_next_hypothesis_prompt(state)
@@ -1152,7 +1178,8 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         "--corpus-json", help="JSON file containing one or more extracted papers",
     )
     loop_submit.add_argument("--findings", help="four-vector findings JSON")
-    loop_submit.add_argument("--gate-scores", help="three finalist gate scores and evidence JSON")
+    loop_submit.add_argument("--gate-scores", help="three finalist gate scores and evidence JSON (may include topic_scores)")
+    loop_submit.add_argument("--topic-scores", help="JSON file containing the six-dimension topic scores")
     loop_submit.set_defaults(loop_handler=defaults["loop-submit"])
     loop.set_defaults(handler=defaults["loop"])
 

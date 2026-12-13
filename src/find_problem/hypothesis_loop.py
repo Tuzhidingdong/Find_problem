@@ -216,6 +216,39 @@ def _format_provenance(value: Any) -> list[str]:
             rows.extend(_format_provenance(child))
     return list(dict.fromkeys(rows))
 
+
+def _topic_scorecard_for(state: HypothesisLoopState, attempt: Any) -> Mapping[str, Any] | None:
+    details = (getattr(state, "_attempt_details", {}) or {}).get(attempt.hypothesis_id, {})
+    if not isinstance(details, Mapping):
+        return None
+    card = details.get("topic_scorecard")
+    return card if isinstance(card, Mapping) else None
+
+
+def _topic_score_total(card: Mapping[str, Any] | None) -> float:
+    if not isinstance(card, Mapping):
+        return -1.0
+    value = card.get("weighted_total")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return -1.0
+    return float(value)
+
+
+def _dimension_summary(card: Mapping[str, Any] | None) -> str:
+    if not isinstance(card, Mapping):
+        return "NOT SCORED"
+    values = []
+    for dimension in card.get("dimensions", []):
+        if not isinstance(dimension, Mapping):
+            continue
+        name = str(dimension.get("name", "dimension"))
+        raw = dimension.get("raw_score", "—")
+        capped = dimension.get("capped_score", "—")
+        score_text = str(capped) if raw == capped else f"{raw}→{capped}"
+        values.append(f"{name}: {score_text}")
+    return "; ".join(values) or "NOT SCORED"
+
+
 def render_final_report(states: list[HypothesisLoopState]) -> str:
     """Render only survivors as finalists; rejected attempts appear only in the appendix."""
     survivors = []
@@ -225,9 +258,33 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
         item = next((a for a in state.attempts if a.hypothesis_id == state.finalist_hypothesis_id and a.verdict == "SURVIVED"), None)
         if item is not None:
             survivors.append((state, item))
-    lines = ["# Final Hypotheses Report", ""]
+    survivors.sort(
+        key=lambda pair: _topic_score_total(_topic_scorecard_for(pair[0], pair[1])),
+        reverse=True,
+    )
+    lines = [
+        "# Final Hypotheses Report", "",
+        "## 幸存选题综合评分与立项建议总览表", "",
+        "| Rank | Problem ID | Hypothesis ID | Weighted total / 100 | Recommendation | Six-dimension capped scores (/5) |",
+        "|---:|---|---|---:|---|---|",
+    ]
     if not survivors:
-        lines.extend(["**NO_FINALIST** — no hypothesis passed both the four-vector falsification audit and the provenance gate.", ""])
+        lines.extend([
+            "| — | — | — | — | — | — |", "",
+            "**NO_FINALIST** — no hypothesis passed both the four-vector falsification audit and the provenance gate.", "",
+        ])
+    else:
+        for rank, (ranked_state, ranked_attempt) in enumerate(survivors, start=1):
+            card = _topic_scorecard_for(ranked_state, ranked_attempt)
+            total = card.get("weighted_total", "NOT SCORED") if card else "NOT SCORED"
+            recommendation = card.get("recommendation", "NOT SCORED") if card else "NOT SCORED"
+            dimension_summary = _dimension_summary(card)
+            lines.append(
+                f"| {rank} | {_escape_table(ranked_state.problem_id)} | "
+                f"{_escape_table(ranked_attempt.hypothesis_id)} | {_escape_table(str(total))} | "
+                f"{_escape_table(recommendation)} | {_escape_table(dimension_summary)} |"
+            )
+        lines.extend(["", "## Finalist Details", ""])
     for state, attempt in survivors:
         details = (getattr(state, "_attempt_details", {}) or {}).get(attempt.hypothesis_id, {})
         audit = details.get("audit_result", {}) if isinstance(details, Mapping) else {}
@@ -251,6 +308,33 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
                     lines.append(f"- {key}: {value}")
         else:
             lines.append(f"- {physical or 'Not supplied in the audit payload.'}")
+
+        topic_scorecard = details.get("topic_scorecard") if isinstance(details, Mapping) else None
+        if isinstance(topic_scorecard, Mapping):
+            lines.extend([
+                "", "### 六维选题评分卡", "",
+                "| Dimension | Raw score | Capped score | Weight | Rationale | Cap reason | Evidence DOIs |",
+                "|---|---:|---:|---:|---|---|---|",
+            ])
+            for dimension in topic_scorecard.get("dimensions", []):
+                if not isinstance(dimension, Mapping):
+                    continue
+                evidence_dois = ", ".join(map(str, dimension.get("evidence_dois", [])))
+                lines.append(
+                    f"| {_escape_table(dimension.get('name'))} | "
+                    f"{_escape_table(str(dimension.get('raw_score', '—')))} | "
+                    f"{_escape_table(str(dimension.get('capped_score', '—')))} | "
+                    f"{_escape_table(str(dimension.get('weight', '—')))} | "
+                    f"{_escape_table(dimension.get('rationale'))} | "
+                    f"{_escape_table(dimension.get('cap_reason') or '—')} | "
+                    f"{_escape_table(evidence_dois)} |"
+                )
+            lines.append(
+                f"**Weighted total:** {topic_scorecard.get('weighted_total', 'NOT SCORED')}/100; "
+                f"**Recommendation:** {topic_scorecard.get('recommendation', 'NOT SCORED')}."
+            )
+            for risk in topic_scorecard.get("blocking_risks", []):
+                lines.append(f"- Blocking risk: {_escape_table(risk)}")
         lines.extend(["", "### Four-dimensional falsification results", "",
                       "| Attack vector | Status | Decision | Findings / evidence |",
                       "|---|---|---|---|"])
