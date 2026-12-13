@@ -32,6 +32,21 @@ find-problem doctor  [--config config/sources.yaml]
 are explicit integration seams for the next implementation stages; until their handlers are
 provided they exit non-zero with `NOT_IMPLEMENTED` rather than pretending that work succeeded.
 
+Review discovery defaults to an ISSN-first Tier 1 / Tier 2 venue pass when `--reviews-only`
+is set, then broadens to the full review corpus. Citation counts, venue tier, and publisher
+identity are retained in search output.
+
+```bash
+# Discover high-authority review articles (flagship venues first, then full-corpus fallback).
+find-problem search --query "electrocatalyst reconstruction" --reviews-only --limit 50
+
+# Restrict metadata results to selected publisher DOI prefixes.
+find-problem search --query "electrocatalyst reconstruction" --publishers acs,rsc,elsevier,nature,wiley,springer --limit 100
+
+# Add forward citation tracking from one or more review / seed-paper DOIs.
+find-problem search --query "electrocatalyst reconstruction" --snowball-doi 10.1021/example --limit 100
+```
+
 For source configuration, copy `config/sources.example.yaml` to a local `config/sources.yaml`.
 Keep API keys in environment variables. Never commit credentials, cookies, browser state, fetched
 PDFs, or run artifacts.
