@@ -44,14 +44,24 @@ hypothesis.
    bypass, reset, or silently override the local quota ledger. When no PDF quota remains, stop PDF
    downloads and report the quota-exceeded condition; online HTML reading may still proceed.
 
-## Rendered publisher HTML through existing Edge CDP
+## Default retrieval: pure HTTP headless
 
-1. When publisher HTML is incomplete because of JavaScript hydration, lazy-loaded article
-   content, or client-rendered figures, use the find-problem fetch --cdp-html command to attach
-   to an already-running Edge instance at FIND_PROBLEM_EDGE_CDP_ENDPOINT (default
-   http://127.0.0.1:9222). The reader reuses an existing browser context and UCAS WebVPN session;
-   it must never launch, kill, or re-profile Edge and must never log cookies, authorization
-   headers, proxy tokens, or session values.
+1. The default and preferred retrieval path is fully headless HTTP: open-access sources and
+   PMC XML first, then `VpnSession` with a WebVPN cookie JSON for `Tier2_WebVPN_HTML`.
+2. Never launch Edge, create a new Edge profile, or trigger a remote-debugging approval
+   dialog unless the user explicitly asks for it. The execution Agent must not open browser
+   windows on its own initiative.
+3. `--cdp-html` is an opt-in path only after the user has explicitly enabled a debug port
+   and authorized the session. It is never a default fallback for missing HTML.
+
+## Optional rendered publisher HTML through an authorized Edge CDP session
+
+1. Only when the user explicitly requests browser rendering (and has enabled a debug
+   endpoint) may the find-problem fetch --cdp-html command attach to the already-running
+   Edge instance at FIND_PROBLEM_EDGE_CDP_ENDPOINT (default http://127.0.0.1:9222). The
+   reader reuses an existing browser context and UCAS WebVPN session; it must never launch,
+   kill, or re-profile Edge and must never log cookies, authorization headers, proxy tokens,
+   or session values.
 2. HTML rendering, DOM inspection, figure image retrieval, and element screenshots are not
    PDF downloads and consume **0 PDF quota**. A rendered page must pass the same fail-closed
    article validator as the HTTP HTML reader; login, authentication, abstract-only, and
