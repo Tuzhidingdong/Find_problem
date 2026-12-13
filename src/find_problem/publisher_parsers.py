@@ -38,7 +38,7 @@ _HOST_PUBLISHERS = (
 CONTAINER_SELECTORS: dict[str, tuple[str, ...]] = {
     "acs": (".article_content", ".hlFld-Fulltext", ".NLM_sec_level_1", "article"),
     "rsc": ("#pnl--content", ".article__body", ".article-body", "article"),
-    "elsevier": ("#body", ".Body", 'section[id^="sec"]', "article"),
+    "elsevier": ("#body", "div.Body", ".Body", "section.section", 'section[id^="sec"]', "article"),
     "wiley": (".article-section__content", "section.article-section__full", "article"),
     "nature": (".c-article-body", 'div[data-test="article-body"]', "article"),
     "springer": (".c-article-body", 'div[data-test="article-body"]', "article"),
@@ -467,16 +467,33 @@ def _embedded_json_fragments(root: _Node) -> list[str]:
         if node.tag != "script":
             continue
         script_type = node.attrs.get("type", "").casefold()
-        if "json" not in script_type and node.attrs.get("id", "").casefold() not in (
-            "article-data", "articledata", "article-json", "articlejson",
-        ):
-            continue
+        script_id = node.attrs.get("id", "").casefold()
         payload = "".join(child for child in node.children if isinstance(child, str)).strip()
         if not payload:
             continue
-        try:
-            data = json.loads(payload)
-        except (TypeError, ValueError, json.JSONDecodeError):
+
+        data: Any = None
+        is_preloaded_state = "__PRELOADED_STATE__" in payload
+        if "json" in script_type or script_id in (
+            "article-data", "articledata", "article-json", "articlejson",
+        ):
+            try:
+                data = json.loads(payload)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                data = None
+        elif is_preloaded_state:
+            # ScienceDirect often embeds its hydrated article state in a JavaScript
+            # assignment rather than an application/json script element.
+            assignment = re.search(
+                r"(?:window\s*\.\s*)?__PRELOADED_STATE__\s*=\s*", payload
+            )
+            if assignment:
+                raw = payload[assignment.end():].lstrip()
+                try:
+                    data, _consumed = json.JSONDecoder().raw_decode(raw)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    data = None
+        if data is None:
             continue
 
         def visit(value: Any, key: str = "") -> None:
@@ -492,7 +509,10 @@ def _embedded_json_fragments(root: _Node) -> list[str]:
                     if child_norm in wanted_html_keys and isinstance(child_value, str):
                         if len(child_value.strip()) >= 250:
                             fragments.append(_safe_fragment(child_value))
-                    elif child_norm in {"body", "sections", "section", "articlebody", "content"}:
+                    elif child_norm in {
+                        "body", "sections", "section", "articlebody", "content",
+                        "article", "articledata", "fulltext",
+                    }:
                         structured = _json_to_html(child_value)
                         if len(re.sub(r"<[^>]+>", " ", structured)) >= 200:
                             fragments.append(structured)

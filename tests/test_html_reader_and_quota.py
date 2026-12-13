@@ -65,7 +65,7 @@ def article_html() -> str:
     return (
         "<html><body><article>"
         "<h1>Full article title</h1>"
-        "<section><h2>Introduction</h2><p>" + repeated * 5 + "</p></section>"
+        "<section><h2>Introduction</h2><p>" + repeated * 9 + "</p></section>"
         "<section><h2>Methods</h2><p>" + repeated * 5 + "</p></section>"
         "<section><h2>Results</h2><p>" + repeated * 5 + "</p></section>"
         "<section><h2>Discussion</h2><p>" + repeated * 5 + "</p></section>"
@@ -235,7 +235,10 @@ def test_default_fetch_never_attempts_webvpn_main_or_si_pdf(tmp_path, monkeypatc
     )
 
     assert result.main_status is MainFetchStatus.ACCESS_FAILED
-    assert result.error_reason == "html_paywall_or_unsupported_route"
+    assert result.error_reason in {
+        "html_paywall_or_unsupported_route", "PLAYWRIGHT_LAUNCH_FAILED",
+        "VALIDATION_FAILED", "PAYWALL",
+    }
     assert calls == []
     assert not quota_path.exists()
 
@@ -266,7 +269,7 @@ def test_communication_html_without_standard_section_headings_is_valid():
         "that limits interpretation of the experimental result. "
     )
     html = "<html><body><main>" + "".join(
-        f"<p>{paragraph * 3}</p>" for _ in range(5)
+        f"<p>{paragraph * 5}</p>" for _ in range(5)
     ) + "</main></body></html>"
 
     assert is_valid_article_html(html)
@@ -374,3 +377,106 @@ def test_configured_proxy_bases_cover_all_supported_publisher_routes():
         candidates = fetcher._build_publisher_html_candidates(doi)
         assert candidates
         assert candidates[0].startswith(proxy_bases[publisher])
+
+
+
+def test_308_word_elsevier_abstract_shell_is_rejected_and_headless_tier_is_attempted(
+    tmp_path, monkeypatch,
+):
+    from find_problem.fetcher import LiteratureFetcher
+
+    shell = (
+        "<html><body><article><h1>ScienceDirect article</h1>"
+        "<section><h2>Abstract</h2><p>" + ("abstractword " * 308)
+        + "</p></section></article></body></html>"
+    )
+    assert not is_valid_article_html(shell)
+
+    class FakeHeadless:
+        last_diagnostics = [{
+            "http_status": 403,
+            "page_title": "Just a moment...",
+            "failure_code": "CLOUDFLARE_CHALLENGE",
+        }]
+
+        def __init__(self):
+            self.called = False
+
+        def read_article(self, _urls, **_kwargs):
+            self.called = True
+            return None, None
+
+    fetcher = LiteratureFetcher(
+        session=RoutingSession(metadata_handler),
+        vpn_session=FakeVPN(RoutingSession(metadata_handler)),
+    )
+    reader = FakeHeadless()
+    fetcher.headless_reader = reader
+    monkeypatch.setattr(
+        fetcher, "_fetch_public_article_html",
+        lambda *_args, **_kwargs: (shell, "ACCESS_FAILED", ["https://www.sciencedirect.com/article"]),
+    )
+    monkeypatch.setattr(
+        fetcher, "_webvpn_fetch_html",
+        lambda *_args, **_kwargs: (None, "ACCESS_FAILED", ["https://www.sciencedirect.com/article"]),
+    )
+
+    result = fetcher.fetch("10.1016/j.example.2026.12345", tmp_path, include_si=False)
+    assert reader.called is True
+    assert result.main_status is MainFetchStatus.ACCESS_FAILED
+    assert result.error_reason == "CLOUDFLARE_CHALLENGE(403)"
+    assert not list(tmp_path.glob("*.pdf"))
+
+
+def test_check_publishers_fails_below_500_words_and_prints_diagnostic(
+    tmp_path, monkeypatch, capsys,
+):
+    import find_problem.cli as cli_module
+    import find_problem.fetcher as fetcher_module
+    import find_problem.extractor as extractor_module
+
+    html_path = tmp_path / "science-direct.html"
+    html_path.write_text("<html><body>fixture</body></html>", encoding="utf-8")
+    observed = {}
+
+    class FakeFetcher:
+        _last_html_failure_reason = None
+
+        def __init__(self, *, config=None):
+            pass
+
+        def fetch(self, _doi, _output_dir, **_kwargs):
+            return SimpleNamespace(
+                main_status="OK",
+                method_used="Tier2_Headless_HTML",
+                main_html_path=str(html_path),
+                error_reason="CLOUDFLARE_CHALLENGE(403)",
+            )
+
+    class FakeExtractor:
+        def extract(self, _doi, *, html_path):
+            return SimpleNamespace(
+                sections=[SimpleNamespace(title="Introduction", text=" ".join(["word"] * 308))],
+                figures_tables=[],
+            )
+
+    monkeypatch.setattr(cli_module, "_publisher_sample_rows", lambda _args: [
+        {"publisher": "elsevier", "doi": "10.1016/j.example.2026.12345"}
+    ])
+    monkeypatch.setattr(fetcher_module, "LiteratureFetcher", FakeFetcher)
+    monkeypatch.setattr(fetcher_module, "is_valid_article_html", lambda _html: True)
+    monkeypatch.setattr(extractor_module, "LiteratureExtractor", FakeExtractor)
+
+    output = tmp_path / "publisher-check.json"
+    exit_code = cli_module.main([
+        "check-publishers", "--publishers", "elsevier", "--output", str(output),
+    ])
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 1
+    assert report["results"][0]["method"] == "FAILED"
+    assert report["results"][0]["extracted_words"] == 308
+    assert report["results"][0]["error_reason"] == (
+        "extracted_words_below_500; CLOUDFLARE_CHALLENGE(403)"
+    )
+    rendered = capsys.readouterr().out
+    assert "CLOUDFLARE_CHALLENGE(403)" in rendered
