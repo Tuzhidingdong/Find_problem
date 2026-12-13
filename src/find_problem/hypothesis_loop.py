@@ -234,6 +234,50 @@ def _topic_score_total(card: Mapping[str, Any] | None) -> float:
     return float(value)
 
 
+def _topic_dimension_score(card: Mapping[str, Any] | None, dimension_name: str, direct_key: str) -> float:
+    if not isinstance(card, Mapping):
+        return -1.0
+    direct = card.get(direct_key)
+    if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+        return float(direct)
+    wanted = "".join(character for character in dimension_name.casefold() if character.isalnum())
+    dimensions = card.get("dimensions", [])
+    if isinstance(dimensions, list):
+        for dimension in dimensions:
+            if not isinstance(dimension, Mapping):
+                continue
+            actual = "".join(
+                character for character in str(dimension.get("name", "")).casefold()
+                if character.isalnum()
+            )
+            value = dimension.get("capped_score")
+            if actual == wanted and isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+    return -1.0
+
+
+def _hypothesis_sort_key(pair: tuple[HypothesisLoopState, Any]) -> tuple[Any, ...]:
+    state, attempt = pair
+    card = _topic_scorecard_for(state, attempt)
+    details = (getattr(state, "_attempt_details", {}) or {}).get(attempt.hypothesis_id, {})
+    scoop = details.get("scoop_audit", {}) if isinstance(details, Mapping) else {}
+    scoop = scoop if isinstance(scoop, Mapping) else {}
+    blindspots = scoop.get("blind_spot_dois", [])
+    blindspot_count = len(blindspots) if isinstance(blindspots, list) else 0
+    try:
+        screened = max(0, int(scoop.get("total_candidates_screened", 0)))
+    except (TypeError, ValueError, OverflowError):
+        screened = 0
+    return (
+        _topic_score_total(card),
+        _topic_dimension_score(card, "Anti-Scoop Confidence", "anti_scoop_capped_score"),
+        _topic_dimension_score(card, "Novelty & Paradigm Shift", "novelty_capped_score"),
+        -blindspot_count,
+        screened,
+        str(attempt.hypothesis_id),
+    )
+
+
 def _dimension_summary(card: Mapping[str, Any] | None) -> str:
     if not isinstance(card, Mapping):
         return "NOT SCORED"
@@ -258,10 +302,7 @@ def render_final_report(states: list[HypothesisLoopState]) -> str:
         item = next((a for a in state.attempts if a.hypothesis_id == state.finalist_hypothesis_id and a.verdict == "SURVIVED"), None)
         if item is not None:
             survivors.append((state, item))
-    survivors.sort(
-        key=lambda pair: _topic_score_total(_topic_scorecard_for(pair[0], pair[1])),
-        reverse=True,
-    )
+    survivors.sort(key=_hypothesis_sort_key, reverse=True)
     lines = [
         "# Final Hypotheses Report", "",
         "## 幸存选题综合评分与立项建议总览表", "",

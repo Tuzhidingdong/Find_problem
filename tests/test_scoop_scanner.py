@@ -77,6 +77,8 @@ def test_query_builder_covers_four_distinct_scoop_families():
     assert any("electron transfer" in query for query in queries)
     assert any("arXiv" in query or "preprint" in query for query in queries)
     assert any("operando" in query or "characterization" in query for query in queries)
+    assert all("copper oxide interface" in query for query in queries)
+    assert all("adjacent field" not in query and "analogous system" not in query for query in queries)
 
 
 def test_search_engine_recalls_openalex_crossref_preprints_and_arxiv(tmp_path):
@@ -92,6 +94,60 @@ def test_search_engine_recalls_openalex_crossref_preprints_and_arxiv(tmp_path):
         if url == CROSSREF_URL and "type:posted-content" in kwargs.get("params", {}).get("filter", "")
     ]
     assert posted_calls
+
+
+def test_search_engine_filters_non_research_types_and_review_attachment_dois(tmp_path):
+    class ProviderFilterSession:
+        def get(self, url, **kwargs):
+            if url == CROSSREF_URL:
+                return MockResponse({"message": {"items": [
+                    {"DOI": "10.5555/crossref-peer", "type": "peer-review",
+                     "title": ["Review attachment"], "created": {"date-parts": [[2025]]}},
+                    {"DOI": "10.5555/paper/v2/decision1", "type": "journal-article",
+                     "title": ["Editorial decision"], "created": {"date-parts": [[2025]]}},
+                    {"DOI": "10.5555/paper/v1/review2", "type": "journal-article",
+                     "title": ["Reviewer report"], "created": {"date-parts": [[2025]]}},
+                    {"DOI": "10.5555/crossref-valid", "type": "journal-article",
+                     "title": ["Valid research article"], "created": {"date-parts": [[2025]]}},
+                ]}})
+            if "api.openalex.org" in url:
+                return MockResponse({"results": [
+                    {"doi": "10.5555/openalex-editorial", "type": "editorial",
+                     "title": "Editorial note", "publication_year": 2025},
+                    {"doi": "10.5555/openalex/v2/decision1", "type": "article",
+                     "title": "Decision attachment", "publication_year": 2025},
+                    {"doi": "10.5555/openalex-valid", "type": "article",
+                     "title": "Valid OpenAlex article", "publication_year": 2025},
+                ]})
+            if "europepmc" in url:
+                return MockResponse({"resultList": {"result": [
+                    {"doi": "10.5555/europepmc-letter", "pubTypeList": ["Letter"],
+                     "title": "Letter to the editor", "firstPublicationDate": "2025-01-01"},
+                    {"doi": "10.5555/europepmc/v1/review2", "pubTypeList": ["Article"],
+                     "title": "Review attachment", "firstPublicationDate": "2025-01-01"},
+                    {"doi": "10.5555/europepmc-valid", "pubTypeList": ["Research Article"],
+                     "title": "Valid Europe PMC article", "firstPublicationDate": "2025-01-01"},
+                ]}})
+            raise AssertionError(url)
+
+    engine = SearchEngine(session=ProviderFilterSession(), run_root=tmp_path)
+    crossref = engine._crossref("test", None, None, 20)
+    openalex = engine._openalex("test", None, None, 20)
+    europepmc = engine._europe_pmc("test", None, None, 20)
+    assert [record.doi for record in crossref] == ["10.5555/crossref-valid"]
+    assert [record.doi for record in openalex] == ["10.5555/openalex-valid"]
+    assert [record.doi for record in europepmc] == ["10.5555/europepmc-valid"]
+
+
+def test_arxiv_query_requires_core_anchors_and_groups_remaining_terms_with_or():
+    session = MockSession()
+    SearchEngine(session=session)._arxiv(
+        "vacancy mediated charge transfer copper oxide interface operando spectroscopy kinetics electrode",
+        limit=10,
+    )
+    query = session.calls[0][1]["params"]["search_query"]
+    assert "(all:vacancy AND all:mediated AND all:charge AND all:transfer)" in query
+    assert "(all:copper OR all:oxide OR all:interface OR all:operando OR all:spectroscopy OR all:kinetics OR all:electrode)" in query
 
 
 def test_ranker_weights_mechanism_overlap_and_deduplicates():
@@ -111,6 +167,75 @@ def test_ranker_weights_mechanism_overlap_and_deduplicates():
     assert len(ranked) == 2
     assert ranked[0]["doi"] == "10.1/near"
     assert "mechanism_terms=" in ranked[0]["overlap_summary"]
+
+
+def test_target_system_anchor_excludes_cross_discipline_noise_from_topk_and_blind_spots(tmp_path):
+    valid = [
+        PaperRecord(
+            doi=f"10.7777/oxide-{index}",
+            title=f"Vacancy mediated charge transfer in copper oxide interface {index}",
+            abstract="Copper oxide interfaces show vacancy controlled electron transfer.",
+            source="OpenAlex",
+        )
+        for index in range(35)
+    ]
+    irrelevant = [
+        PaperRecord(
+            doi="10.7777/cardiology-noise",
+            title="Cardiology outcomes and heart disease treatment analysis",
+            abstract="A general study of effects, methods, models and clinical outcomes.",
+            source="OpenAlex",
+        ),
+        PaperRecord(
+            doi="10.7777/surgery-noise",
+            title="Surgical intervention and postoperative patient outcomes",
+            abstract="A general mechanism study with effects, methods and model analysis.",
+            source="Crossref",
+        ),
+        PaperRecord(
+            doi="10.7777/economics-noise",
+            title="Economic policy, market prices and financial performance",
+            abstract="A general research study of effects, methods, models and analysis.",
+            source="EuropePMC",
+        ),
+    ]
+    records = irrelevant + valid
+
+    ranked = rank_nearest_competitors(
+        "A copper oxide interface enables vacancy mediated charge transfer study effects.",
+        "vacancy mediated charge transfer",
+        records,
+        target_system="copper oxide interface",
+        top_k=10,
+    )
+    assert len(ranked) == 10
+    assert all("noise" not in row["doi"] for row in ranked)
+
+    class Searcher:
+        def search(self, query, **kwargs):
+            return records
+
+    class Fetcher:
+        def fetch(self, doi, output_dir, **kwargs):
+            return SimpleNamespace(
+                main_status="ACCESS_FAILED", main_pdf_path=None, main_xml_path=None, main_html_path=None,
+            )
+
+    summary = run_scoop_scan(
+        hypothesis_id="H-domain-anchor",
+        claim="A copper oxide interface enables vacancy mediated charge transfer study effects.",
+        mechanism="vacancy mediated charge transfer",
+        target_system="copper oxide interface",
+        as_of_year=2026,
+        limit_per_query=40,
+        top_k=5,
+        search_engine=Searcher(),
+        fulltext_fetcher=Fetcher(),
+        output_dir=tmp_path / "domain-anchor",
+    )
+    assert len(summary.nearest_competitors) == 5
+    assert all("noise" not in row["doi"] for row in summary.nearest_competitors)
+    assert all("noise" not in doi for doi in summary.blind_spot_dois)
 
 
 def test_scan_records_topk_fulltext_and_doi_blind_spots(tmp_path):

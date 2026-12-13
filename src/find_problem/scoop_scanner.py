@@ -45,6 +45,23 @@ def _tokens(value: Any) -> list[str]:
     ]
 
 
+_CORE_GENERIC_TERMS = {
+    "research", "paper", "article", "literature", "analysis", "analyses",
+    "method", "methods", "result", "results", "model", "models",
+    "application", "applications", "potential", "significant", "significantly",
+    "investigation", "investigations", "mediated", "mediation", "approach",
+    "approaches", "response", "responses", "performance", "property", "properties",
+    "process", "processes", "behavior", "behaviour", "using", "based", "related",
+}
+
+
+def _core_terms(value: Any) -> list[str]:
+    """Keep discipline-bearing tokens while dropping generic academic vocabulary."""
+    return list(dict.fromkeys(
+        token for token in _tokens(value) if token not in _CORE_GENERIC_TERMS
+    ))
+
+
 def _record_key(record: PaperRecord) -> str:
     doi = normalize_doi(record.doi)
     return "doi:" + doi if doi else "title:" + normalize_title(record.title)
@@ -83,10 +100,10 @@ def build_hypothesis_scoop_queries(
     queries = [
         f'"{mechanism}" "{target_system}"',
         f'({synonym_clause}) ("{target_system}" OR {target_terms})',
-        f'({synonym_clause}) ({claim_terms}) (adjacent field OR analogous system)',
+        f'({synonym_clause}) ({claim_terms}) "{target_system}"',
         f'({synonym_clause}) ({target_terms}) ({recent_from} OR {as_of_year}) '
         f'(preprint OR arXiv OR ChemRxiv OR bioRxiv OR "Research Square")',
-        f'({mechanism_terms}) (operando OR "in situ" OR spectroscopy OR kinetics OR '
+        f'({mechanism_terms}) "{target_system}" (operando OR "in situ" OR spectroscopy OR kinetics OR '
         f'control OR characterization OR precedent)',
         f'("{claim}" OR {claim_terms}) "{target_system}" prior art',
     ]
@@ -94,24 +111,30 @@ def build_hypothesis_scoop_queries(
 
 
 def rank_nearest_competitors(
-    claim: str, mechanism: str, records: list[PaperRecord], *, top_k: int = 10,
+    claim: str, mechanism: str, records: list[PaperRecord], *,
+    target_system: str = "", top_k: int = 10,
 ) -> list[dict[str, Any]]:
-    """Deduplicate and rank by title/abstract overlap with extra weight on mechanism terms."""
+    """Deduplicate and rank title/abstract overlap after enforcing target-domain relevance."""
     if top_k < 1:
         raise ValueError("top_k must be >= 1")
-    claim_terms, mechanism_terms = set(_tokens(claim)), set(_tokens(mechanism))
+    claim_terms = set(_tokens(claim))
+    mechanism_terms = set(_core_terms(mechanism))
+    target_terms = set(_core_terms(target_system))
     ranked: list[dict[str, Any]] = []
     seen: set[str] = set()
     for record in _unique_records(records):
         if not isinstance(record, PaperRecord) or record.title == NOT_REPORTED:
             continue
         key = _record_key(record)
+        text = f"{record.title} {record.abstract if record.abstract != NOT_REPORTED else ''}"
+        candidate_terms = set(_tokens(text))
+        target_overlap = target_terms & candidate_terms
+        mechanism_overlap = sorted(mechanism_terms & candidate_terms)
+        if target_terms and not target_overlap and len(mechanism_overlap) < 2:
+            continue
         if key in seen:
             continue
         seen.add(key)
-        text = f"{record.title} {record.abstract if record.abstract != NOT_REPORTED else ''}"
-        candidate_terms = set(_tokens(text))
-        mechanism_overlap = sorted(mechanism_terms & candidate_terms)
         claim_overlap = sorted((claim_terms - mechanism_terms) & candidate_terms)
         weighted = 3.0 * len(mechanism_overlap) + len(claim_overlap)
         denominator = max(1.0, 3.0 * len(mechanism_terms) + len(claim_terms - mechanism_terms))
@@ -219,7 +242,9 @@ def run_scoop_scan(
         if found:
             all_records.extend(found)
     candidates = _unique_records(all_records)
-    competitors = rank_nearest_competitors(claim, mechanism, candidates, top_k=top_k)
+    competitors = rank_nearest_competitors(
+        claim, mechanism, candidates, target_system=target_system, top_k=top_k,
+    )
     record_by_key = {_record_key(record): record for record in candidates}
     out_dir = Path(output_dir).expanduser()
     blind_spots: list[str] = []

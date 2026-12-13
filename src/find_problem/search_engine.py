@@ -25,6 +25,42 @@ SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 
 _REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
+_NON_RESEARCH_TYPE_RE = re.compile(
+    r"(?:^|[^a-z])(?:peer[\\s_-]?review|editorial(?:[\\s_-]+material)?|"
+    r"erratum|corrigendum|correction|retraction|letter(?:[\\s_-]+to[\\s_-]+the[\\s_-]+editor)?)(?:$|[^a-z])",
+    re.I,
+)
+_REVIEW_ATTACHMENT_DOI_RE = re.compile(
+    r"(?:/v\\d+/(?:decision|review|response)\\d*$|"
+    r"/decision(?:\\d+)?(?:/|$)|/review\\d+$|/response\\d+$)",
+    re.I,
+)
+
+
+def _is_non_research_type(metadata_type: Any) -> bool:
+    """Detect provider publication types that are not primary research records."""
+    if isinstance(metadata_type, Mapping):
+        values = list(metadata_type.values())
+    elif isinstance(metadata_type, (list, tuple, set)):
+        values = list(metadata_type)
+    else:
+        values = [metadata_type]
+    for value in values:
+        if isinstance(value, Mapping):
+            if _is_non_research_type(value):
+                return True
+        elif value is not None and _NON_RESEARCH_TYPE_RE.search(str(value).replace("_", "-")):
+            return True
+    return False
+
+
+def _is_non_research_record(metadata_type: Any, doi: Any) -> bool:
+    """Filter review attachments and correction/editorial records across providers."""
+    normalized_doi = normalize_doi(doi)
+    return _is_non_research_type(metadata_type) or bool(
+        normalized_doi and _REVIEW_ATTACHMENT_DOI_RE.search(normalized_doi)
+    )
+
 
 def _is_review_like(metadata_type: Any, title: str) -> bool:
     """Identify review-like records from type metadata or title wording."""
@@ -154,6 +190,10 @@ class SearchEngine:
         records = []
         for item in data.get("results", []) if isinstance(data, dict) else []:
             doi = normalize_doi(item.get("doi"))
+            if _is_non_research_record(
+                (item.get("type"), item.get("type_crossref")), doi
+            ):
+                continue
             title = _as_text(item.get("title"))
             if title == NOT_REPORTED:
                 continue
@@ -203,6 +243,9 @@ class SearchEngine:
                 continue
             if reviews_only and not _is_review_like(item.get("type"), title):
                 continue
+            raw_doi = normalize_doi(item.get("DOI"))
+            if _is_non_research_record(item.get("type"), raw_doi):
+                continue
             is_preprint = str(item.get("type") or "").lower() == "posted-content"
             publisher = _as_text(item.get("publisher"))
             venue = _as_text((item.get("container-title") or [None])[0])
@@ -234,7 +277,7 @@ class SearchEngine:
                         pdf = url
             pub_date = item.get("published-print") or item.get("published-online") or item.get("created") or {}
             records.append(PaperRecord(
-                doi=normalize_doi(item.get("DOI")) or NOT_REPORTED, title=title,
+                doi=raw_doi or NOT_REPORTED, title=title,
                 authors=_list_or_not_reported(authors),
                 journal=_as_text((item.get("container-title") or [None])[0]),
                 year=_year(pub_date.get("date-parts", [[None]])[0]),
@@ -310,6 +353,9 @@ class SearchEngine:
             title = _as_text(item.get("title"))
             if title == NOT_REPORTED:
                 continue
+            doi = normalize_doi(item.get("doi"))
+            if _is_non_research_record(item.get("pubTypeList") or item.get("type"), doi):
+                continue
             if reviews_only and not _is_review_like(item.get("pubTypeList") or item.get("type"), title):
                 continue
             urls = []
@@ -321,7 +367,7 @@ class SearchEngine:
             if pmcid:
                 urls.append(f"https://europepmc.org/articles/{pmcid}")
             records.append(PaperRecord(
-                doi=normalize_doi(item.get("doi")) or NOT_REPORTED, title=title,
+                doi=doi or NOT_REPORTED, title=title,
                 authors=_list_or_not_reported([item.get("authorString", "")]),
                 journal=_as_text(item.get("journalTitle")), year=_year(item.get("firstPublicationDate")),
                 abstract=_as_text(item.get("abstractText")), urls=_list_or_not_reported(urls),
@@ -338,7 +384,13 @@ class SearchEngine:
         ))[:12]
         if not terms:
             raise ValueError("arXiv query contains no searchable terms")
-        arxiv_query = " OR ".join(f"all:{term}" for term in terms)
+        anchor_count = min(4, len(terms))
+        anchor_clause = " AND ".join(f"all:{term}" for term in terms[:anchor_count])
+        optional_terms = terms[anchor_count:]
+        arxiv_query = (
+            f"({anchor_clause}) AND ({' OR '.join(f'all:{term}' for term in optional_terms)})"
+            if optional_terms else anchor_clause
+        )
         response = self.session.get(
             ARXIV_API_URL,
             params={"search_query": arxiv_query, "start": 0, "max_results": min(limit, 100)},

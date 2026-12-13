@@ -40,10 +40,7 @@ def _survivors(states: list[HypothesisLoopState]) -> list[tuple[Any, Any, Mappin
             continue
         details = _mapping(getattr(state, "_attempt_details", {})).get(finalist_id, {})
         survivors.append((state, attempt, _mapping(details)))
-    survivors.sort(
-        key=lambda item: _score_total(_mapping(item[2].get("topic_scorecard"))),
-        reverse=True,
-    )
+    survivors.sort(key=_survivor_sort_key, reverse=True)
     return survivors
 
 
@@ -52,6 +49,44 @@ def _score_total(card: Mapping[str, Any]) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return -1.0
     return float(value)
+
+
+def _dimension_capped_score(card: Mapping[str, Any], dimension_name: str, direct_key: str) -> float:
+    direct = card.get(direct_key)
+    if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+        return float(direct)
+    wanted = "".join(character for character in dimension_name.casefold() if character.isalnum())
+    for item in _dimensions(card):
+        actual = "".join(
+            character for character in str(item.get("name", "")).casefold() if character.isalnum()
+        )
+        value = item.get("capped_score")
+        if actual == wanted and isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return -1.0
+
+
+def _safe_count(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _survivor_sort_key(item: tuple[Any, Any, Mapping[str, Any]]) -> tuple[Any, ...]:
+    state, attempt, details = item
+    card = _mapping(details.get("topic_scorecard"))
+    scoop = _scoop(details)
+    blindspots = scoop.get("blind_spot_dois", [])
+    blindspot_count = len(blindspots) if isinstance(blindspots, list) else 0
+    return (
+        _score_total(card),
+        _dimension_capped_score(card, "Anti-Scoop Confidence", "anti_scoop_capped_score"),
+        _dimension_capped_score(card, "Novelty & Paradigm Shift", "novelty_capped_score"),
+        -blindspot_count,
+        _safe_count(scoop.get("total_candidates_screened")),
+        str(getattr(attempt, "hypothesis_id", "")),
+    )
 
 
 def _dimensions(card: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -152,8 +187,8 @@ def _render_state_of_art(lines: list[str], narrative: Mapping[str, Any]) -> None
     _render_claims(lines, section.get("summary"))
     lines.extend([
         "",
-        "| 代表文献 DOI | 已有方法/结论 | 尚未解决的局限 |",
-        "|---|---|---|",
+        "| 代表文献 DOI | 文献标题 | 重叠/已有方法结论 | 关键差异/局限 |",
+        "|---|---|---|---|",
     ])
     works = section.get("prior_works", [])
     if not isinstance(works, list) or not works:
@@ -162,10 +197,14 @@ def _render_state_of_art(lines: list[str], narrative: Mapping[str, Any]) -> None
     for work in works:
         if not isinstance(work, Mapping):
             continue
+        title = work.get("title") or work.get("approach")
+        overlap = work.get("overlap_summary") or (
+            f"方法：{work.get('approach')}; 发现：{work.get('key_finding')}"
+        )
+        difference = work.get("key_difference") or work.get("limitation")
         lines.append(
-            f"| {_cell(work.get('doi'))} | "
-            f"方法：{_cell(work.get('approach'))}；发现：{_cell(work.get('key_finding'))} | "
-            f"{_cell(work.get('limitation'))} |"
+            f"| {_cell(work.get('doi'))} | {_cell(_short(title, 120))} | "
+            f"{_cell(_short(overlap, 160))} | {_cell(_short(difference, 180))} |"
         )
 
 
@@ -222,6 +261,10 @@ def render_research_dossier(states: list[HypothesisLoopState]) -> str:
             f"{_cell(card.get('weighted_total'))} | {_cell(card.get('recommendation'))} | "
             f"{_cell(scoop.get('total_candidates_screened'))} | {blindspot_count} |"
         )
+    lines.extend([
+        "",
+        "并列排序规则：weighted_total、Anti-Scoop 封顶分、Novelty 封顶分、盲区更少者、筛查候选总数、Hypothesis ID 依次确定排名；除盲区数按升序外，其余字段按降序。",
+    ])
 
     for rank, (state, attempt, details) in enumerate(survivors, start=1):
         narrative = _mapping(details.get("proposal_narrative"))
@@ -321,9 +364,10 @@ def render_research_dossier(states: list[HypothesisLoopState]) -> str:
                 if not isinstance(competitor, Mapping):
                     continue
                 lines.append(
-                    f"| {_cell(competitor.get('doi'))} | {_cell(competitor.get('title'))} | "
+                    f"| {_cell(competitor.get('doi'))} | {_cell(_short(competitor.get('title'), 120))} | "
                     f"{_cell(competitor.get('fulltext_status'))} | "
-                    f"{_cell(competitor.get('overlap_summary'))} | {_cell(competitor.get('key_difference'))} |"
+                    f"{_cell(_short(competitor.get('overlap_summary'), 160))} | "
+                    f"{_cell(_short(competitor.get('key_difference'), 180))} |"
                 )
         lines.extend(["", "**未读全文/付费访问盲区（红色警示）：**"])
         blindspots = scoop.get("blind_spot_dois", [])
