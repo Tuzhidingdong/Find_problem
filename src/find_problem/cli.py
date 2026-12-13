@@ -678,7 +678,7 @@ def _loop_init(args: argparse.Namespace) -> int:
 
 
 def _scoop_scan(args: argparse.Namespace) -> int:
-    """Run multi-query metadata recall, rank nearest competitors, and attempt public full text."""
+    """Run multi-query metadata recall, rank competitors, and retrieve public/WebVPN HTML."""
     try:
         from find_problem.fetcher import LiteratureFetcher
         from find_problem.hypothesis_loop import load_loop_state
