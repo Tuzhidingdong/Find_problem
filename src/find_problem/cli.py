@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "scoop-scan", "resolve-blindspots", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
+COMMAND_NAMES = ("search", "scoop-scan", "resolve-blindspots", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report", "run")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -499,14 +499,17 @@ def _verify_gaps(args: argparse.Namespace) -> int:
         )
         if Path(run_id).name != run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
             raise ValueError("--run-id must be a single safe path component")
-        run_dir = Path("runs") / run_id
+        run_root = Path(getattr(args, "output_root", "runs")).expanduser() / run_id
+        # Standard workflow runs keep the recent corpus under recent/; retain the
+        # original flat layout as a backward-compatible fallback.
+        artifact_dir = run_root / "recent" if (run_root / "recent").is_dir() else run_root
         extracted, extracted_path = _read_optional_json([
-            run_dir / "recent_extracted_papers.json",
-            run_dir / "latest_extracted_papers.json",
-            run_dir / "extracted_papers.json",
+            artifact_dir / "recent_extracted_papers.json",
+            artifact_dir / "latest_extracted_papers.json",
+            artifact_dir / "extracted_papers.json",
         ])
-        fetched, fetch_path = _read_optional_json([run_dir / "fetch_results.json"])
-        resolutions, _ = _read_optional_json([run_dir / "gap_resolutions.json"])
+        fetched, fetch_path = _read_optional_json([artifact_dir / "fetch_results.json"])
+        resolutions, _ = _read_optional_json([artifact_dir / "gap_resolutions.json"])
 
         paper_rows = extracted if isinstance(extracted, list) else (
             extracted.get("papers", extracted.get("results", []))
@@ -984,6 +987,64 @@ def _loop_submit(args: argparse.Namespace) -> int:
         return 1
 
 
+
+def _run_init(args: argparse.Namespace) -> int:
+    """Create a standardized workspace for one research topic."""
+    try:
+        from find_problem.workflow import init_run
+
+        result = init_run(
+            args.topic,
+            mode=args.mode,
+            run_id=args.run_id,
+            output_root=Path(args.output_root),
+            review_years=args.review_years,
+            max_attempts=args.max_attempts,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"run init: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_status(args: argparse.Namespace) -> int:
+    """Report the deterministic phase and next executable command templates."""
+    try:
+        from find_problem.workflow import inspect_run_status
+
+        run_id = args.run_id
+        if Path(run_id).name != run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
+            raise ValueError("--run-id must be a single safe path component")
+        result = inspect_run_status(Path(args.output_root).expanduser() / run_id)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"run status: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_finalize(args: argparse.Namespace) -> int:
+    """Finalize terminal hypothesis loops into the proposal-ready dossier."""
+    try:
+        from find_problem.workflow import finalize_run
+
+        run_id = args.run_id
+        if Path(run_id).name != run_id or run_id in {".", ".."} or "/" in run_id or "\\" in run_id:
+            raise ValueError("--run-id must be a single safe path component")
+        result = finalize_run(Path(args.output_root).expanduser() / run_id)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"run finalize: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run_dispatch(args: argparse.Namespace) -> int:
+    return int(args.run_handler(args))
+
+
+
 def _report(args: argparse.Namespace) -> int:
     """Render all loop states, promoting only verified survivors."""
     try:
@@ -1138,6 +1199,10 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         "loop-init": _loop_init,
         "loop-submit": _loop_submit,
         "report": _report,
+        "run": _run_dispatch,
+        "run-init": _run_init,
+        "run-status": _run_status,
+        "run-finalize": _run_finalize,
     }
     defaults.update(dict(handlers or {}))
 
@@ -1216,6 +1281,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     verify = subparsers.add_parser("verify-gaps", help="verify review-derived gaps against later literature")
     verify.add_argument("--problems", required=True, help="open_problems.json")
     verify.add_argument("--run-id", help="run directory with extracted later papers and fetch outcomes")
+    verify.add_argument("--output-root", default="runs", help="run workspace root")
     verify.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/gap_report.json")
     verify.set_defaults(handler=defaults["verify-gaps"])
 
@@ -1287,6 +1353,29 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         help="report format; dossier is the full proposal-ready report (default)",
     )
     report_parser.set_defaults(handler=defaults["report"])
+
+
+    run_parser = subparsers.add_parser(
+        "run", help="initialize, inspect, and finalize a standardized research workflow"
+    )
+    run_actions = run_parser.add_subparsers(dest="run_action", required=True)
+    run_init = run_actions.add_parser("init", help="create the standardized run workspace")
+    run_init.add_argument("--topic", required=True, help="research topic")
+    run_init.add_argument("--mode", choices=("theory", "experiment", "hybrid"), default="theory")
+    run_init.add_argument("--run-id")
+    run_init.add_argument("--output-root", default="runs")
+    run_init.add_argument("--review-years", type=int, default=3)
+    run_init.add_argument("--max-attempts", type=int, default=3)
+    run_init.set_defaults(run_handler=defaults["run-init"])
+    run_status = run_actions.add_parser("status", help="inspect run artifacts and next steps")
+    run_status.add_argument("--run-id", required=True)
+    run_status.add_argument("--output-root", default="runs")
+    run_status.set_defaults(run_handler=defaults["run-status"])
+    run_finalize = run_actions.add_parser("finalize", help="render the final Research Dossier")
+    run_finalize.add_argument("--run-id", required=True)
+    run_finalize.add_argument("--output-root", default="runs")
+    run_finalize.set_defaults(run_handler=defaults["run-finalize"])
+    run_parser.set_defaults(handler=defaults["run"])
 
     doctor = subparsers.add_parser("doctor", help="check local runtime and UCAS WebVPN readiness")
     doctor.add_argument("--config", help="optional source config YAML path")
