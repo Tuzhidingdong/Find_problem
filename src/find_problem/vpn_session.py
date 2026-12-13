@@ -128,7 +128,7 @@ def create_http_session() -> Any:
         session = requests.Session()
     except TypeError:
         # Preserve compatibility with lightweight mocked Session factories.
-        session = requests.Session
+        session = requests.Session()
     return _apply_browser_headers(session)
 
 

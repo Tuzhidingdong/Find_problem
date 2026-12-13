@@ -17,7 +17,7 @@ LONG_TEXT = (
     "the control remained unchanged across three independent measurements. "
     "This observation supports a quantitative comparison between the initial and "
     "final states and preserves the reported experimental context. "
-) * 5
+) * 6
 
 
 def _fixture(container_open: str, *, figure_class: str = "article_figure") -> str:
