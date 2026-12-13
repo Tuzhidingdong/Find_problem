@@ -359,7 +359,7 @@ def _audit(args: argparse.Namespace) -> int:
         from find_problem.anomaly_miner import mine_anomalies
         from find_problem.falsification_engine import run_falsification_audit
         from find_problem.provenance_gate import verify_claims
-        from find_problem.schemas import ExtractedPaper
+        from find_problem.schemas import ExtractedPaper, ProposalNarrative
 
         corpus = []
         if args.extracted_paper:
@@ -871,6 +871,16 @@ def _loop_submit(args: argparse.Namespace) -> int:
                 gate_results=audit_result.get("finalist_gates", []),
             )
 
+        proposal_narrative = None
+        narrative_path = getattr(args, "narrative", None)
+        if narrative_path:
+            narrative_payload = _read_json_file(narrative_path)
+            if isinstance(narrative_payload, dict) and isinstance(
+                narrative_payload.get("proposal_narrative"), dict
+            ):
+                narrative_payload = narrative_payload["proposal_narrative"]
+            proposal_narrative = ProposalNarrative.from_dict(narrative_payload)
+
         state._pending_attempt_details = {
             "hypothesis_id": args.hypothesis_id,
             "physical_precheck": physical_precheck,
@@ -879,6 +889,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             "provenance_report": provenance_report,
             "scoop_audit": scoop_audit_payload,
             "topic_scorecard": topic_scorecard.to_dict() if topic_scorecard else None,
+            "proposal_narrative": proposal_narrative.to_dict() if proposal_narrative else None,
             "audit_report_path": None,
         }
         if scoop_audit_payload is not None:
@@ -923,7 +934,13 @@ def _report(args: argparse.Namespace) -> int:
             load_loop_state(path)
             for path in sorted(loops_dir.glob("*.loop.json"))
         ]
-        report = render_final_report(states)
+        report_format = getattr(args, "format", "dossier")
+        if report_format == "dossier":
+            from find_problem.dossier_renderer import render_research_dossier
+
+            report = render_research_dossier(states)
+        else:
+            report = render_final_report(states)
         output = Path(args.output).expanduser()
         output.parent.mkdir(parents=True, exist_ok=True)
         temporary = output.with_suffix(output.suffix + ".tmp")
@@ -1180,12 +1197,17 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     loop_submit.add_argument("--findings", help="four-vector findings JSON")
     loop_submit.add_argument("--gate-scores", help="three finalist gate scores and evidence JSON (may include topic_scores)")
     loop_submit.add_argument("--topic-scores", help="JSON file containing the six-dimension topic scores")
+    loop_submit.add_argument("--narrative", help="structured proposal_narrative.json with DOI-backed claims")
     loop_submit.set_defaults(loop_handler=defaults["loop-submit"])
     loop.set_defaults(handler=defaults["loop"])
 
     report_parser = subparsers.add_parser("report", help="render survivor-only final hypothesis report")
     report_parser.add_argument("--loops-dir", required=True)
     report_parser.add_argument("--output", required=True)
+    report_parser.add_argument(
+        "--format", choices=("summary", "dossier"), default="dossier",
+        help="report format; dossier is the full proposal-ready report (default)",
+    )
     report_parser.set_defaults(handler=defaults["report"])
 
     doctor = subparsers.add_parser("doctor", help="check local runtime and UCAS WebVPN readiness")
