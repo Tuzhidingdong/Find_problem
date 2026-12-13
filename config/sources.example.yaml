@@ -48,6 +48,21 @@ retrieval:
   on_missing_reported_data: NOT_REPORTED
   # Optional shared cache searched alongside output_dir.
   # cache_dir: runs/paper_cache
+  # Isolated Playwright browser; independent of Edge and always headless.
+  enable_headless_html: true
+
+# Optional institution-specific WebVPN HTML routes. Fill only routes verified for
+# your own account; never commit live session tokens or cookie values.
+# Any publisher in DOI_PUBLISHERS can be configured here, including:
+# proxy_bases:
+#   aip: "https://<webvpn-host>/<verified-aip-route>/"
+#   aps: "https://<webvpn-host>/<verified-aps-route>/"
+#   oup: "https://<webvpn-host>/<verified-oup-route>/"
+#   iop: "https://<webvpn-host>/<verified-iop-route>/"
+#   tandf: "https://<webvpn-host>/<verified-tandf-route>/"
+#   pnas: "https://<webvpn-host>/<verified-pnas-route>/"
+#   sciopen: "https://<webvpn-host>/<verified-sciopen-route>/"
+#   ssrn: "https://<webvpn-host>/<verified-ssrn-route>/"
 
 vpn:
   # Pure-HTTP WebVPN session (no browser required). Point cookie_file at a locally

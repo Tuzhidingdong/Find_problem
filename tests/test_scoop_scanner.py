@@ -723,8 +723,9 @@ def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_pa
         "--output-dir", str(tmp_path / "fulltext"),
     ]) == 0
     resolved = json.loads(output_path.read_text(encoding="utf-8"))
-    assert calls == [("10.7777/cdp-success", True), ("10.7777/background", True),
-                     ("10.7777/off-domain", True), ("10.7777/recent-direct", True)]
+    # --cdp-html is a deprecated compatibility flag; retrieval uses isolated headless HTML.
+    assert calls == [("10.7777/cdp-success", False), ("10.7777/background", False),
+                     ("10.7777/off-domain", False), ("10.7777/recent-direct", False)]
     assert resolved["nearest_competitors"][0]["fulltext_status"] == "OK"
     assert resolved["blind_spot_dois"] == ["10.7777/recent-direct"]
     assert {row["doi"] for row in resolved["triaged_non_competing"]} == {
@@ -921,3 +922,114 @@ def test_scoop_scan_cli_preserves_configured_webvpn_cookie_settings(tmp_path, mo
     assert captured["fetcher_config"]["vpn"]["cookie_file"] == config["vpn"]["cookie_file"]
     assert captured["fetcher_config"]["vpn"]["daily_limit"] == 9
 
+
+
+
+def test_competitor_fulltext_uses_webvpn_html_and_explicitly_disables_pdf_quota(tmp_path):
+    from find_problem.scoop_scanner import _retrieve_competitor_fulltext
+
+    paragraph = "Full text records methods, results, controls and uncertainty in this study. "
+    sections = "".join(
+        f"<section><h2>{heading}</h2><p>{paragraph * 8}</p></section>"
+        for heading in ("Introduction", "Methods", "Results", "Discussion")
+    )
+    html = "<html><body><article><h1>Full article</h1>" + sections + "</article></body></html>"
+    calls = []
+
+    class FakeFetcher:
+        def fetch(self, doi, output_dir, **kwargs):
+            calls.append((doi, kwargs))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            article_path = output_dir / "paper.article.html"
+            article_path.write_text(html, encoding="utf-8")
+            return SimpleNamespace(
+                main_status="OK",
+                main_pdf_path=None,
+                main_xml_path=None,
+                main_html_path=str(article_path),
+                method_used="Tier2_WebVPN_HTML",
+            )
+
+    status, text = _retrieve_competitor_fulltext(
+        PaperRecord(doi="10.1016/j.sample"), FakeFetcher(), tmp_path / "fulltext",
+    )
+
+    assert status == "OK"
+    assert "Full text records methods" in text
+    assert len(calls) == 1
+    assert calls[0][0] == "10.1016/j.sample"
+    assert calls[0][1]["oa_only"] is False
+    assert calls[0][1]["require_pdf"] is False
+    assert calls[0][1]["allow_vpn_pdf"] is False
+    assert calls[0][1]["include_si"] is False
+
+
+def test_resolve_blindspots_reads_unread_dois_without_cdp_flag(tmp_path):
+    from find_problem.scoop_scanner import resolve_blindspots
+
+    doi = "10.5555/unread"
+    paragraph = "The full article covers experimental methods, results, discussion and controls. "
+    sections = "".join(
+        f"<section><h2>{heading}</h2><p>{paragraph * 8}</p></section>"
+        for heading in ("Introduction", "Methods", "Results", "Discussion")
+    )
+    html = "<html><body><article><h1>Full article</h1>" + sections + "</article></body></html>"
+    calls = []
+
+    class FakeFetcher:
+        def fetch(self, requested_doi, output_dir, **kwargs):
+            calls.append((requested_doi, kwargs))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            article_path = output_dir / "paper.article.html"
+            article_path.write_text(html, encoding="utf-8")
+            return SimpleNamespace(
+                main_status="OK",
+                main_pdf_path=None,
+                main_xml_path=None,
+                main_html_path=str(article_path),
+                method_used="Tier2_Headless_HTML",
+            )
+
+    audit = {
+        "blind_spot_dois": [doi],
+        "nearest_competitors": [{"doi": doi, "title": "Unread related paper"}],
+        "triaged_non_competing": [],
+    }
+    resolved = resolve_blindspots(
+        audit, fulltext_fetcher=FakeFetcher(), as_of_year=2026,
+        output_dir=tmp_path / "blindspots",
+    )
+
+    assert calls
+    assert calls[0][1]["oa_only"] is False
+    assert calls[0][1]["allow_vpn_pdf"] is False
+    assert resolved["blind_spot_dois"] == []
+    assert resolved["fulltext_resolved_dois"] == [doi]
+    assert resolved["headless_html_resolved_dois"] == [doi]
+    assert resolved["nearest_competitors"][0]["fulltext_method"] == "Tier2_Headless_HTML"
+
+
+def test_si_doi_follows_parent_already_confirmed_non_competing():
+    from find_problem.scoop_scanner import resolve_blindspots
+
+    parent = "10.1021/example.main"
+    supporting = parent + ".s001"
+    audit = {
+        "blind_spot_dois": [supporting],
+        "nearest_competitors": [{"doi": supporting, "title": "Supporting information"}],
+        "triaged_non_competing": [{
+            "doi": parent,
+            "category": "off_domain",
+            "reason": "Parent full text was reviewed and confirmed unrelated.",
+        }],
+    }
+
+    resolved = resolve_blindspots(audit, as_of_year=2026)
+
+    assert resolved["blind_spot_dois"] == []
+    assert any(
+        row["doi"] == supporting
+        and row["parent_doi"] == parent
+        and row["category"] == "si_of_non_competing_parent"
+        for row in resolved["triaged_non_competing"]
+    )

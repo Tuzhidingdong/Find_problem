@@ -341,3 +341,36 @@ __ARTICLE_HTML__ = """<!doctype html>
 </article>
 <footer>Footer navigation and cookie information.</footer>
 </body></html>"""
+
+
+
+def test_configured_proxy_bases_cover_all_supported_publisher_routes():
+    proxy_bases = {
+        "aip": "https://vpn.example/aip/",
+        "aps": "https://vpn.example/aps/",
+        "oup": "https://vpn.example/oup/",
+        "iop": "https://vpn.example/iop/",
+        "tandf": "https://vpn.example/tandf/",
+        "pnas": "https://vpn.example/pnas/",
+        "sciopen": "https://vpn.example/sciopen/",
+        "ssrn": "https://vpn.example/ssrn/",
+    }
+    dois = {
+        "aip": "10.1063/aip.test",
+        "aps": "10.1103/aps.test",
+        "oup": "10.1093/oup.test",
+        "iop": "10.1088/iop.test",
+        "tandf": "10.1080/tandf.test",
+        "pnas": "10.1073/pnas.test",
+        "sciopen": "10.26599/sciopen.test",
+        "ssrn": "10.2139/ssrn.test",
+    }
+    fetcher = LiteratureFetcher(
+        session=RoutingSession(metadata_handler),
+        config={"proxy_bases": proxy_bases},
+    )
+
+    for publisher, doi in dois.items():
+        candidates = fetcher._build_publisher_html_candidates(doi)
+        assert candidates
+        assert candidates[0].startswith(proxy_bases[publisher])

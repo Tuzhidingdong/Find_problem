@@ -1,4 +1,4 @@
-"""Fail-closed three-tier article and supporting-information acquisition."""
+"""Fail-closed article acquisition with isolated headless HTML and gated PDF paths."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import quote, urljoin, urlsplit
 
-from .cdp_reader import EdgeCDPArticleReader
+from .headless_reader import HeadlessHTMLReader
 from .schemas import (
     ACCESS_FAILED, FetchResult, MainFetchStatus, NOT_REPORTED, PaperRecord, SIFetchStatus,
 )
@@ -30,6 +30,9 @@ PROXY_BASES: dict[str, str] = {
     "rsc": "https://libywn.ucas.ac.cn/http/1DE1aiIwAFgOEEMKH7ntgyvONzR19UVjM/",
     "nature": "https://libywn.ucas.ac.cn/http/LyRoD5tceSU1UXfry7ZJl4Y21glk5jkpNSa/",
     "science": "https://libywn.ucas.ac.cn/https/1f1MR9JarYNZkTHVRd6lbfWYYKPgukOMss5zASNyT/",
+    "aip": "", "aps": "", "oup": "", "iop": "", "tandf": "",
+    "pnas": "", "sciopen": "", "ssrn": "",
+    "mdpi": "", "frontiers": "", "chemrxiv": "",
 }
 DOI_PUBLISHERS = (
     ("10.1039/", "rsc"), ("10.1021/", "acs"), ("10.1002/", "wiley"),
@@ -304,7 +307,7 @@ def _extract_si_links(html: str, base_url: str) -> list[str]:
     pattern = r"(?:href|content)=[\"']([^\"']+)[\"']"
     for raw in re.findall(pattern, html, re.I):
         lowered = raw.lower()
-        if any(term in lowered for term in ("suppinfo", "supporting", "supplement", "si.pdf", "supplementary")):
+        if any(term in lowered for term in ("suppinfo", "supporting", "suppl", "supplement", "si.pdf", "supplementary")):
             resolved = urljoin(base_url, unescape(raw))
             if resolved.startswith("http") and resolved not in links:
                 links.append(resolved)
@@ -460,7 +463,7 @@ class EdgeCDPBrowserFallback:
 
 
 class LiteratureFetcher:
-    """Open-access first, UCAS WebVPN second, optional existing-Edge CDP third."""
+    """Read OA/WebVPN HTML and use an isolated, strictly headless renderer as fallback."""
 
     def __init__(
         self,
@@ -470,6 +473,7 @@ class LiteratureFetcher:
         vpn_session: VpnSession | Any | None = None,
         edge_cdp_fallback: Callable[[str, list[str]], bytes | None] | None = None,
         cdp_reader: Any | None = None,
+        headless_reader: Any | None = None,
         min_pdf_bytes: int = 200_000,
         timeout: float = 35,
     ) -> None:
@@ -478,16 +482,21 @@ class LiteratureFetcher:
         vpn_cfg = self.config.get("vpn") if isinstance(self.config.get("vpn"), dict) else {}
         self.vpn = vpn_session or VpnSession(vpn_cfg)
         self.edge_cdp_fallback = edge_cdp_fallback
-        self.cdp_reader = cdp_reader or EdgeCDPArticleReader()
+        # Retain the legacy injected argument, but never attach to a user's Edge.
+        self.cdp_reader = cdp_reader
+        self.headless_reader = headless_reader or HeadlessHTMLReader()
         self.min_pdf_bytes = max(8, int(min_pdf_bytes))
         self.timeout = timeout
         configured_bases = self.config.get("proxy_bases") or {}
         self.proxy_bases = {**PROXY_BASES, **(configured_bases if isinstance(configured_bases, dict) else {})}
         retrieval_cfg = self.config.get("retrieval") if isinstance(self.config.get("retrieval"), dict) else {}
+        self.enable_headless_html = bool(retrieval_cfg.get("enable_headless_html", True))
         cache_dir = retrieval_cfg.get("cache_dir") or self.config.get("cache_dir")
         self.cache_dir = Path(cache_dir).expanduser() if cache_dir else None
         self.last_xml_path: str | None = None
         self._last_webvpn_si_urls: list[str] = []
+        self._last_resolved_elsevier_pii: str | None = None
+        self._elsevier_pii_lookup_doi: str | None = None
 
     def _download_si_files(
         self,
@@ -740,6 +749,75 @@ class LiteratureFetcher:
                 return match.group(1).upper()
         return None
 
+    def _remember_elsevier_pii(
+        self, doi: str, *, response: Any | None = None, fallback_url: str = "",
+        html: str = "",
+    ) -> str | None:
+        """Capture a PII from response redirects, headers, and publisher HTML."""
+        if identify_publisher(doi) != "elsevier":
+            return None
+        values: list[str] = [fallback_url, html]
+        if response is not None:
+            values.append(str(getattr(response, "url", "") or ""))
+            headers = getattr(response, "headers", {}) or {}
+            try:
+                values.extend(str(value) for value in headers.values())
+            except Exception:
+                pass
+        pii = self._find_elsevier_pii(values)
+        if pii:
+            self._last_resolved_elsevier_pii = pii
+        return pii
+
+    def _resolve_elsevier_pii_from_crossref(self, doi: str) -> str | None:
+        """Resolve a PII from Crossref alternative-id, link, or resource fields."""
+        clean_doi = normalize_doi(doi)
+        if identify_publisher(clean_doi) != "elsevier":
+            return None
+        if self._elsevier_pii_lookup_doi == clean_doi:
+            return self._last_resolved_elsevier_pii
+        self._elsevier_pii_lookup_doi = clean_doi
+        try:
+            response = self._get(
+                self.session,
+                f"https://api.crossref.org/works/{quote(clean_doi, safe='/')}",
+            )
+            if int(getattr(response, "status_code", 0) or 0) != 200:
+                return self._last_resolved_elsevier_pii
+            payload = response.json()
+            message = payload.get("message", {}) if isinstance(payload, dict) else {}
+            if not isinstance(message, dict):
+                return self._last_resolved_elsevier_pii
+            values: list[str] = []
+            alternative_ids = message.get("alternative-id") or message.get("alternative_ids") or []
+            if isinstance(alternative_ids, (str, int)):
+                alternative_ids = [alternative_ids]
+            if isinstance(alternative_ids, (list, tuple)):
+                values.extend(str(value) for value in alternative_ids)
+            links = message.get("link") or []
+            if isinstance(links, dict):
+                links = [links]
+            if isinstance(links, (list, tuple)):
+                for item in links:
+                    if isinstance(item, dict):
+                        for key in ("URL", "url", "content-version"):
+                            value = item.get(key)
+                            if isinstance(value, str):
+                                values.append(value)
+                    elif isinstance(item, str):
+                        values.append(item)
+            resource = message.get("resource")
+            if isinstance(resource, dict):
+                primary = resource.get("primary")
+                if isinstance(primary, dict) and isinstance(primary.get("URL"), str):
+                    values.append(primary["URL"])
+            pii = self._find_elsevier_pii(values)
+            if pii:
+                self._last_resolved_elsevier_pii = pii
+        except Exception:
+            pass
+        return self._last_resolved_elsevier_pii
+
     def _build_public_html_candidates(
         self, doi: str, paper: PaperRecord | None = None,
     ) -> list[str]:
@@ -766,7 +844,11 @@ class LiteratureFetcher:
                 for path in self._rsc_articlehtml_paths(doi)
             )
         elif publisher == "elsevier":
-            pii = self._find_elsevier_pii(paper_urls)
+            pii = (
+                self._find_elsevier_pii(paper_urls)
+                or self._last_resolved_elsevier_pii
+                or self._resolve_elsevier_pii_from_crossref(doi)
+            )
             if pii:
                 candidates.append(f"https://www.sciencedirect.com/science/article/pii/{pii}")
         elif publisher == "nature":
@@ -867,22 +949,22 @@ class LiteratureFetcher:
             try:
                 response = self._get(self.session, url)
                 status = int(getattr(response, "status_code", 0) or 0)
+                effective_url = str(getattr(response, "url", "") or url)
+                html = _response_html(response)
+                pii = self._remember_elsevier_pii(
+                    doi, response=response, fallback_url=effective_url, html=html,
+                )
+                if pii:
+                    self._last_elsevier_proxy_html_candidates = self._build_publisher_html_candidates(doi, paper)
+                    direct = f"https://www.sciencedirect.com/science/article/pii/{pii}"
+                    if direct not in seen and direct not in candidates:
+                        candidates.insert(index, direct)
+                # Capture PII before handling 401/403; redirects and headers still matter.
                 if status in (401, 403):
                     state = "PAYWALL_OR_UNSUPPORTED"
                     continue
                 if status != 200 or is_webvpn_login_response(response):
                     continue
-                html = _response_html(response)
-                effective_url = str(getattr(response, "url", "") or url)
-                if identify_publisher(doi) == "elsevier":
-                    pii = self._find_elsevier_pii([effective_url, html])
-                    if pii:
-                        self._last_resolved_elsevier_pii = pii
-                        proxy_routes = self._build_publisher_html_candidates(doi, paper)
-                        self._last_elsevier_proxy_html_candidates = proxy_routes
-                        direct = f"https://www.sciencedirect.com/science/article/pii/{pii}"
-                        if direct not in seen and direct not in candidates:
-                            candidates.insert(index, direct)
                 if is_valid_article_html(html):
                     self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
@@ -927,19 +1009,26 @@ class LiteratureFetcher:
             seen.add(url)
             try:
                 response = self._get(session, url)
+                status = int(getattr(response, "status_code", 0) or 0)
+                effective_url = str(getattr(response, "url", "") or url)
+                html = _response_html(response)
+                pii = self._remember_elsevier_pii(
+                    doi, response=response, fallback_url=effective_url, html=html,
+                )
+                if pii:
+                    for route in self._build_publisher_html_candidates(doi, paper):
+                        if route not in seen and route not in candidates:
+                            candidates.insert(index, route)
                 if is_webvpn_login_response(response):
                     state = "AUTH_EXPIRED"
                     self._webvpn_authenticated = False
                     continue
-                status = int(getattr(response, "status_code", 0) or 0)
                 if status in (401, 403):
                     state = "AUTH_EXPIRED"
                     self._webvpn_authenticated = False
                     continue
                 if status != 200:
                     continue
-                html = _response_html(response)
-                effective_url = str(getattr(response, "url", "") or url)
                 self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                 if is_valid_article_html(html):
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
@@ -1120,6 +1209,8 @@ class LiteratureFetcher:
         self._last_webvpn_si_urls = []
         self._pending_pmc_xml = None
         self._webvpn_authenticated = None
+        self._last_resolved_elsevier_pii = None
+        self._elsevier_pii_lookup_doi = None
 
         cached = self._cached_result(clean_doi, target_dir, require_pdf=require_pdf)
         if cached is not None:
@@ -1205,41 +1296,32 @@ class LiteratureFetcher:
                 article_html, html_state, html_candidates = None, "ACCESS_FAILED", []
             vpn_state = html_state
             method = "Tier2_WebVPN_HTML" if article_html is not None else ""
-            if cdp_html or save_figures:
-                html_candidates = list(dict.fromkeys(
-                    html_candidates + self._build_public_html_candidates(clean_doi, paper)
+            if article_html is None and self.enable_headless_html:
+                # Independent Playwright session: headless=True, new context, no Edge/CDP.
+                headless_candidates = list(dict.fromkeys(
+                    list(html_candidates or [])
+                    + list(public_candidates or [])
+                    + self._build_public_html_candidates(clean_doi, paper)
                     + self._build_publisher_html_candidates(clean_doi, paper)
                     + [f"https://doi.org/{clean_doi}"]
                 ))
-                html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
-                figure_dir = storage_dir / f"{_slug(clean_doi)}_figures"
                 try:
-                    cdp_result = self.cdp_reader.read_article(
-                        clean_doi,
-                        html_candidates,
-                        html_path=html_path,
-                        figures_dir=figure_dir,
-                        save_figures=save_figures,
+                    rendered_html, rendered_url = self.headless_reader.read_article(
+                        headless_candidates, vpn_session=self.vpn, timeout=self.timeout,
                     )
                 except Exception:
-                    cdp_result = None
-                if cdp_result is not None and getattr(cdp_result, "success", False):
-                    candidate_path = Path(getattr(cdp_result, "html_path", "") or html_path)
-                    try:
-                        candidate_html = candidate_path.read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        candidate_html = ""
-                    if candidate_html and is_valid_article_html(candidate_html):
-                        article_html = candidate_html
-                        html_path = candidate_path
-                        vpn_state = "OK"
-                        method = "Tier2_Edge_CDP_HTML"
-                        if save_figures:
-                            saved_figures_dir = getattr(cdp_result, "figures_dir", None)
-                        self._last_webvpn_si_urls.extend(
-                            getattr(cdp_result, "si_urls", []) or []
-                        )
-                        self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+                    rendered_html, rendered_url = None, None
+                if rendered_html and is_valid_article_html(rendered_html):
+                    article_html = rendered_html
+                    html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
+                    html_path.write_text(article_html, encoding="utf-8")
+                    effective_url = str(rendered_url or (headless_candidates[0] if headless_candidates else ""))
+                    self._last_webvpn_si_urls.extend(_extract_si_links(article_html, effective_url))
+                    self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+                    vpn_state = "OK"
+                    method = "Tier2_Headless_HTML"
+
+            # Legacy flags remain parseable, but never attach to a visible browser.
             if article_html is not None and is_valid_article_html(article_html):
                 if html_path is None:
                     html_path = storage_dir / f"{_slug(clean_doi)}.article.html"

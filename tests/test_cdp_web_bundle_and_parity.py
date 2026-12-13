@@ -114,6 +114,19 @@ class FakeCDPReader:
         )
 
 
+class FakeHeadlessReader:
+    def __init__(self, si_urls=None):
+        self.si_urls = list(si_urls or [])
+        self.calls = []
+
+    def read_article(self, candidate_urls, *, vpn_session=None, timeout=None):
+        self.calls.append((list(candidate_urls), vpn_session, timeout))
+        html = ARTICLE
+        if self.si_urls:
+            marker = 'href="https://libywn.ucas.ac.cn/https/TOKEN/pubs.acs.org/doi/suppl/10.1021/example/suppl_file.pdf"'
+            html = html.replace(marker, f'href="{self.si_urls[0]}"')
+        return html, (candidate_urls[0] if candidate_urls else "https://publisher.example/article")
+
 def test_deproxy_webvpn_si_url_to_canonical_acs_host():
     from find_problem.fetcher import PROXY_BASES
 
@@ -127,7 +140,7 @@ def test_deproxy_webvpn_si_url_to_canonical_acs_host():
 
 
 @pytest.mark.parametrize("doi", ["10.1016/j.example.2026.01.001", "10.1021/example.2026"])
-def test_rendered_cdp_html_and_figure_harvesting_use_zero_pdf_quota(tmp_path, doi):
+def test_isolated_headless_html_uses_zero_pdf_quota_without_edge(tmp_path, doi):
     proxy_calls = []
 
     def vpn_handler(url, kwargs):
@@ -136,11 +149,11 @@ def test_rendered_cdp_html_and_figure_harvesting_use_zero_pdf_quota(tmp_path, do
 
     vpn_session = RouteSession(vpn_handler)
     quota_path = tmp_path / "quota.json"
-    reader = FakeCDPReader()
+    reader = FakeHeadlessReader()
     fetcher = LiteratureFetcher(
         session=RouteSession(metadata_handler),
         vpn_session=FakeVPN(vpn_session),
-        cdp_reader=reader,
+        headless_reader=reader,
         min_pdf_bytes=32,
         config={"vpn": {"daily_limit": 5, "quota_file": str(quota_path)}},
     )
@@ -148,13 +161,10 @@ def test_rendered_cdp_html_and_figure_harvesting_use_zero_pdf_quota(tmp_path, do
         doi, tmp_path, include_si=False, cdp_html=True, save_figures=True,
     )
     assert result.main_status.value == "OK"
-    assert result.method_used == "Tier2_Edge_CDP_HTML"
+    assert result.method_used == "Tier2_Headless_HTML"
     assert Path(result.main_html_path).is_file()
-    # Use the exact DOI slug rule used by LiteratureFetcher.
-    from find_problem.fetcher import _slug
-    image = tmp_path / f"{_slug(doi)}_figures" / "fig_1_full_pdf.png"
-    assert image.read_bytes() == PNG
-    assert result.figures_dir == str(image.parent.resolve())
+    assert Path(result.main_html_path).read_text(encoding="utf-8") == ARTICLE
+    assert result.figures_dir is None
     assert not quota_path.exists()
     assert reader.calls and proxy_calls
 
@@ -389,7 +399,7 @@ def test_public_si_download_precedes_webvpn_and_spends_zero_quota(tmp_path):
     fetcher = LiteratureFetcher(
         session=RouteSession(public_handler),
         vpn_session=FakeVPN(vpn_session),
-        cdp_reader=FakeCDPReader([proxied_url]),
+        headless_reader=FakeHeadlessReader([proxied_url]),
         min_pdf_bytes=32,
         config={"vpn": {"daily_limit": 4, "quota_file": str(quota)}},
     )
@@ -425,7 +435,7 @@ def test_public_si_failure_then_webvpn_si_success_is_counted_after_pdf_validatio
     fetcher = LiteratureFetcher(
         session=RouteSession(public_handler),
         vpn_session=FakeVPN(vpn_session),
-        cdp_reader=FakeCDPReader([public_url]),
+        headless_reader=FakeHeadlessReader([public_url]),
         min_pdf_bytes=32,
         config={"vpn": {"daily_limit": 4, "quota_file": str(quota)}},
     )
