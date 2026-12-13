@@ -313,7 +313,7 @@ def _retrieve_competitor_fulltext(
     if doi:
         fetch_options: dict[str, Any] = {
             "paper": record, "include_si": False, "require_pdf": False,
-            "oa_only": not cdp_html,
+            "allow_vpn_pdf": False, "oa_only": False,
         }
         if cdp_html:
             fetch_options.update({"cdp_html": True, "max_vpn_downloads": 0})

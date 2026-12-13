@@ -33,6 +33,8 @@ evidence as supportive evidence.
 | **Phase 3 — 假设迭代与红队查新** | 对评估通过的每条问题执行 loop init。Agent 自主生成实质不同的假设；每次提交前必须执行 scoop-scan → resolve-blindspots → loop submit，逐条保存四向反证、三项 Finalist Gates、量级/时间尺度预检、独立 Red-Team 和完整 DOI 溯源。未幸存则按状态机生成下一条不同假设，最多三次。 | loops/*.loop.json；scoop/*.scoop_audit.json；scoop/*.resolved.scoop_audit.json 及盲区解析产物。 | 每条 loop 进入 SURVIVED 或 EXHAUSTED；任何 ITERATING、证据阻断或未完成红队审计都不能被视为完成。然后执行 run status。 |
 | **Phase 4 — 最终立项报告** | 所有 loop 终态后执行 find-problem run finalize --run-id <run_id>。内部复用 render_research_dossier，不重新评分、不绕过幸存门禁。 | reports/research_dossier.md；reports/research_dossier.summary.json。 | run status 返回 COMPLETED。 |
 
+**Phase 3 硬规则：每次新建 `run_id` 后，必须对该 run 中的每条假设真实执行本轮 `scoop-scan`，并将本轮生成的审计文件写入该 run 自己的 `scoop/` 目录。严禁从任何历史 run 目录复制、链接、改名或复用旧的 `scoop_audit.json`，也不得因目标文件已存在而跳过扫描；本轮扫描失败或未完成时，必须停止后续 `resolve-blindspots` / `loop submit`，不得用历史结果替代。**
+
 标准阶段命令骨架（路径以 run status 返回值为准）：
 
     find-problem search --query "<研究主题>" --reviews-only --run-id <run_id> --output-root runs
