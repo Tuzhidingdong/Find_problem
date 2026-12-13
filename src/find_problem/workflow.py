@@ -132,10 +132,12 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
                 f"--year-to {year_to} --run-id {run_id} --output-root {run_dir.parent}"
             )
         if "review_fetch" in missing:
-            commands.append(
+            commands.extend([
                 f"find-problem fetch --manifest {reviews}/review_fetch_manifest.json "
-                f"--output-dir {reviews} --oa-only"
-            )
+                f"--output-dir {reviews} --oa-only",
+                f"find-problem fetch --manifest {reviews}/review_vpn_html_fallback_manifest.json "
+                f"--output-dir {reviews}",
+            ])
         if "review_extraction" in missing or "review_problem_mining" in missing:
             commands.extend([
                 f"find-problem extract --doi <REVIEW_DOI> --xml <LOCAL_XML> "
@@ -145,10 +147,15 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
             ])
     elif phase == "PHASE_2_GAP_CHECK":
         if "recent_fetch" in missing:
-            commands.append(
+            commands.extend([
+                f"find-problem search --query \"<PROBLEM_SPECIFIC_SEARCH_TERMS>\" "
+                f"--year-from <REVIEW_YEAR_PLUS_ONE> --year-to {datetime.now(timezone.utc).year} "
+                f"--run-id <PROBLEM_ID> --output-root {recent}/searches",
                 f"find-problem fetch --manifest {recent}/recent_fetch_manifest.json "
-                f"--output-dir {recent} --oa-only"
-            )
+                f"--output-dir {recent} --oa-only",
+                f"find-problem fetch --manifest {recent}/recent_vpn_html_fallback_manifest.json "
+                f"--output-dir {recent}",
+            ])
         if "recent_extract" in missing:
             commands.append(
                 f"find-problem extract --doi <RECENT_DOI> --xml <LOCAL_XML> "
