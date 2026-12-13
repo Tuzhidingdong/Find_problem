@@ -190,7 +190,7 @@ def test_e2e_blank_control_kills_v1_and_v2_is_the_only_finalist(tmp_path, capsys
 
     report_path = tmp_path / "runs" / "e2e" / "final_hypotheses_report.md"
     assert main([
-        "report", "--loops-dir", str(loops_dir), "--output", str(report_path),
+        "report", "--loops-dir", str(loops_dir), "--output", str(report_path), "--format", "summary",
     ]) == 0
     report = report_path.read_text(encoding="utf-8")
     assert "## Finalist: H1_v2" in report
