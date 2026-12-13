@@ -678,7 +678,7 @@ def _loop_init(args: argparse.Namespace) -> int:
 
 
 def _scoop_scan(args: argparse.Namespace) -> int:
-    """Run multi-query metadata recall, rank nearest competitors, and attempt public full text."""
+    """Run multi-query metadata recall, rank competitors, and retrieve public/WebVPN HTML."""
     try:
         from find_problem.fetcher import LiteratureFetcher
         from find_problem.hypothesis_loop import load_loop_state
@@ -699,12 +699,9 @@ def _scoop_scan(args: argparse.Namespace) -> int:
         )
         search_root = output.parent / f"{output.stem}_search_runs"
         search_engine = SearchEngine(config=config, run_root=search_root)
-        # Public OA/HTML attempts only: scoop-scan never consumes the shared WebVPN quota.
-        fetch_config = dict(config)
-        vpn_config = dict(fetch_config.get("vpn") or {})
-        vpn_config["daily_limit"] = 0
-        fetch_config["vpn"] = vpn_config
-        fulltext_fetcher = LiteratureFetcher(config=fetch_config)
+        # Preserve configured WebVPN cookies for Tier2 HTML; each scoop fetch explicitly
+        # disables WebVPN PDFs in _retrieve_competitor_fulltext.
+        fulltext_fetcher = LiteratureFetcher(config=config)
         summary = run_scoop_scan(
             hypothesis_id=args.hypothesis_id, claim=args.claim, mechanism=args.mechanism,
             target_system=args.target_system, as_of_year=datetime.now(timezone.utc).year,

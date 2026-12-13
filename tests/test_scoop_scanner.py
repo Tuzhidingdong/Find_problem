@@ -730,3 +730,194 @@ def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_pa
     assert {row["doi"] for row in resolved["triaged_non_competing"]} == {
         "10.7777/background", "10.7777/off-domain",
     }
+
+def test_scoop_scan_reads_tier2_webvpn_html_without_spending_pdf_quota(tmp_path):
+    from find_problem.fetcher import LiteratureFetcher, VpnQuotaLedger
+
+    body_text = (
+        "The full text examines vacancy mediated electron transfer at copper oxide interfaces, "
+        "compares charge-transfer kinetics under controlled conditions, and discusses the "
+        "coordination environment, reproducibility, and limitations of the measured response. "
+    )
+    article_html = (
+        "<html><body><article><h1>Vacancy mediated charge transfer at copper oxide interfaces</h1>"
+        "<section><h2>Introduction</h2><p>" + body_text * 4 + "</p></section>"
+        "<section><h2>Methods</h2><p>" + body_text * 4 + "</p></section>"
+        "<section><h2>Results</h2><p>" + body_text * 4 + "</p></section>"
+        "<section><h2>Discussion</h2><p>" + body_text * 4 + "</p></section>"
+        "</article></body></html>"
+    ).encode("utf-8")
+
+    class OfflineResponse:
+        def __init__(self, url, *, status=404, content=b"", payload=None):
+            self.status_code = status
+            self.url = url
+            self.content = content
+            self.text = content.decode("utf-8", errors="replace")
+            self.headers = {
+                "Content-Type": "text/html" if content.lstrip().startswith(b"<")
+                else "application/octet-stream"
+            }
+            self._payload = payload
+
+        def json(self):
+            return self._payload if self._payload is not None else {}
+
+    class OfflineSession:
+        def __init__(self, handler=None):
+            self.handler = handler
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            if self.handler is not None:
+                return self.handler(url, kwargs)
+            return OfflineResponse(url)
+
+    def vpn_handler(url, _kwargs):
+        assert "/pdf/" not in url, f"WebVPN PDF route must remain disabled: {url}"
+        if "doi/full/10.1021/acs.scoop-tier2" in url:
+            return OfflineResponse(url, status=200, content=article_html)
+        return OfflineResponse(url)
+
+    vpn_http = OfflineSession(vpn_handler)
+
+    class OfflineVPN:
+        def __init__(self, session):
+            self.session = session
+            self.calls = 0
+            self.auth_state = "HEALTHY"
+
+        def ensure_authenticated(self):
+            self.calls += 1
+            return True
+
+    vpn = OfflineVPN(vpn_http)
+    quota_path = tmp_path / "vpn_quota.json"
+    fetch_config = {
+        "vpn": {
+            "cookie_file": str(tmp_path / "vpn-cookies.json"),
+            "daily_limit": 7,
+            "quota_file": str(quota_path),
+        }
+    }
+    fetch_options = []
+
+    class RecordingFetcher(LiteratureFetcher):
+        def fetch(self, doi, output_dir, **kwargs):
+            fetch_options.append(dict(kwargs))
+            return super().fetch(doi, output_dir, **kwargs)
+
+    fetcher = RecordingFetcher(
+        config=fetch_config,
+        session=OfflineSession(),
+        vpn_session=vpn,
+        min_pdf_bytes=32,
+    )
+    record = PaperRecord(
+        doi="10.1021/acs.scoop-tier2",
+        title="Vacancy mediated charge transfer at copper oxide interface",
+        abstract="Vacancy mediated electron transfer drives charge transfer at a copper oxide interface.",
+        source="Offline fixture",
+    )
+
+    class Searcher:
+        def search(self, _query, **_kwargs):
+            return [record]
+
+    summary = run_scoop_scan(
+        hypothesis_id="H-scoop-tier2",
+        claim="Vacancy mediated charge transfer occurs at a copper oxide interface.",
+        mechanism="vacancy mediated charge transfer",
+        target_system="copper oxide interface",
+        field_context="materials chemistry",
+        as_of_year=2026,
+        limit_per_query=5,
+        top_k=1,
+        search_engine=Searcher(),
+        fulltext_fetcher=fetcher,
+        output_dir=tmp_path / "scoop-fulltext",
+    )
+
+    assert len(summary.nearest_competitors) == 1
+    assert summary.nearest_competitors[0]["fulltext_status"] == "OK"
+    assert vpn.calls == 1
+    assert any("doi/full/10.1021/acs.scoop-tier2" in url for url, _ in vpn_http.calls)
+    assert not any("/pdf/" in url for url, _ in vpn_http.calls)
+    assert fetch_options and fetch_options[0]["oa_only"] is False
+    assert fetch_options[0]["require_pdf"] is False
+    assert fetch_options[0]["allow_vpn_pdf"] is False
+    assert VpnQuotaLedger(quota_path, daily_limit=7).usage()["used"] == 0
+    assert not quota_path.exists()
+
+
+def test_scoop_scan_cli_preserves_configured_webvpn_cookie_settings(tmp_path, monkeypatch):
+    import argparse
+
+    import find_problem.cli as cli_module
+    import find_problem.fetcher as fetcher_module
+    import find_problem.hypothesis_loop as loop_module
+    import find_problem.search_engine as search_module
+    import find_problem.scoop_scanner as scanner_module
+
+    config = {
+        "vpn": {
+            "cookie_file": str(tmp_path / "configured-cookies.json"),
+            "daily_limit": 9,
+            "quota_file": str(tmp_path / "configured-quota.json"),
+        }
+    }
+    captured = {}
+    state = SimpleNamespace(
+        status=SimpleNamespace(value="ITERATING"),
+        attempts=[],
+        open_problem=SimpleNamespace(field_context="materials chemistry"),
+    )
+
+    class CapturingFetcher:
+        def __init__(self, *, config):
+            captured["fetcher_config"] = config
+
+    class CapturingSearchEngine:
+        def __init__(self, *, config, run_root):
+            captured["search_config"] = config
+            captured["search_root"] = run_root
+
+    summary = SimpleNamespace(
+        queries_executed=["q1", "q2", "q3", "q4"],
+        total_candidates_screened=0,
+        preprint_candidates_screened=0,
+        nearest_competitors=[],
+        blind_spot_dois=[],
+        coverage_sufficient=False,
+        to_dict=lambda: {"queries_executed": ["q1", "q2", "q3", "q4"]},
+    )
+
+    monkeypatch.setattr(cli_module, "_load_config", lambda _path: config)
+    monkeypatch.setattr(loop_module, "load_loop_state", lambda _path: state)
+    monkeypatch.setattr(fetcher_module, "LiteratureFetcher", CapturingFetcher)
+    monkeypatch.setattr(search_module, "SearchEngine", CapturingSearchEngine)
+
+    def fake_run_scoop_scan(**kwargs):
+        captured["fulltext_fetcher"] = kwargs["fulltext_fetcher"]
+        return summary
+
+    monkeypatch.setattr(scanner_module, "run_scoop_scan", fake_run_scoop_scan)
+    args = argparse.Namespace(
+        state=str(tmp_path / "loop.json"),
+        hypothesis_id="H-config-preserved",
+        claim="A test claim.",
+        mechanism="test mechanism",
+        target_system="test system",
+        limit_per_query=5,
+        top_k=1,
+        config="unused-sources.yaml",
+        output=str(tmp_path / "scoop_audit.json"),
+        cdp_html=False,
+    )
+
+    assert cli_module._scoop_scan(args) == 0
+    assert captured["fetcher_config"] == config
+    assert captured["fetcher_config"]["vpn"]["cookie_file"] == config["vpn"]["cookie_file"]
+    assert captured["fetcher_config"]["vpn"]["daily_limit"] == 9
+

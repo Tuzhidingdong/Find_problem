@@ -304,7 +304,7 @@ def _read_fulltext(record: PaperRecord, paths: dict[str, str | None]) -> str:
 def _retrieve_competitor_fulltext(
     record: PaperRecord, fetcher: Any, output_dir: Path, *, cdp_html: bool = False,
 ) -> tuple[str, str]:
-    """Try public full text, optionally using Edge CDP HTML without a VPN PDF quota slot."""
+    """Try Tier1 public and Tier2 WebVPN full-text HTML without permitting VPN PDFs."""
     from .fetcher import is_valid_pdf
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -313,7 +313,7 @@ def _retrieve_competitor_fulltext(
     if doi:
         fetch_options: dict[str, Any] = {
             "paper": record, "include_si": False, "require_pdf": False,
-            "oa_only": not cdp_html,
+            "allow_vpn_pdf": False, "oa_only": False,
         }
         if cdp_html:
             fetch_options.update({"cdp_html": True, "max_vpn_downloads": 0})
