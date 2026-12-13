@@ -549,6 +549,7 @@ def parse_publisher_html(
 
     # Elsevier frequently places the full text in a script application/json payload.
     # The same controlled fallback is useful when another publisher ships a short shell.
+    embedded_supplementary_links: list[str] = []
     if publisher == "elsevier" or len(container.text()) < minimum_text_chars:
         for fragment in embedded_fragments:
             embedded = _TreeBuilder()
@@ -561,6 +562,7 @@ def parse_publisher_html(
             source = _choose_container(embedded.root, "other")
             if source.text():
                 container.children.extend(source.children)
+                embedded_supplementary_links.extend(_supplementary_links(embedded.root))
 
     title = ""
     for node in container.walk():
@@ -580,7 +582,9 @@ def parse_publisher_html(
 
     sections = _paragraph_records(container, title)
     figures = _figure_table_records(container)
-    links = _supplementary_links(root)
+    links = list(dict.fromkeys(
+        _supplementary_links(root) + embedded_supplementary_links
+    ))
     result = PublisherExtraction(
         publisher=publisher,
         title=title,
