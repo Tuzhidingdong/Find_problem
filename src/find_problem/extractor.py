@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from .schemas import (
     ExtractedPaper, FigureTableRecord, PaperSection, Provenance, StatedLimitation,
 )
+from .publisher_parsers import parse_publisher_html
 
 
 HEADING_ALIASES = {
@@ -122,8 +123,13 @@ class _PublisherHTMLParser(HTMLParser):
             return
         marker = (values.get("id", "") + " " + values.get("class", "")).casefold()
         if tag in self._SKIP_TAGS or any(
-            term in marker for term in ("ref-list", "references", "bibliography",
-                                        "footnotes", "site-header", "site-footer")
+            term in marker for term in (
+                "ref-list", "references", "bibliography", "footnotes",
+                "site-header", "site-footer", "cookie", "consent", "metrics",
+                "related", "recommend", "sidebar", "side-bar", "citation-list",
+                "social-share", "share-tools", "advert", "article-tools",
+                "purchase-panel", "access-panel", "login-panel", "breadcrumb",
+            )
         ):
             if tag not in self._VOID_TAGS:
                 self._skip_stack.append(tag)
@@ -383,6 +389,56 @@ class LiteratureExtractor:
     ) -> str:
         """Extract all substantive publisher HTML sections, captions, and SI links."""
         html = path.read_text(encoding="utf-8", errors="replace")
+
+        # Prefer a publisher-specific DOM boundary. Short/failed parses fall through
+        # to the established generic parser below, preserving backward compatibility.
+        try:
+            publisher_article = parse_publisher_html(
+                html, doi, minimum_text_chars=450,
+            )
+        except Exception:
+            publisher_article = None
+        if publisher_article is not None:
+            title = publisher_article.title
+            if title:
+                sections.append(PaperSection(
+                    "Title", f"[Main Text, HTML] {title}",
+                    Provenance(doi, "Title", "NOT_REPORTED"),
+                ))
+            for heading, body in publisher_article.sections:
+                clean_heading = _norm_space(heading) or "Unclassified"
+                tagged_text = "\n".join(
+                    f"[Main Text, HTML] {paragraph}"
+                    for paragraph in body.splitlines() if paragraph.strip()
+                )
+                if not tagged_text:
+                    continue
+                sections.append(PaperSection(
+                    clean_heading, tagged_text,
+                    Provenance(doi, clean_heading, "NOT_REPORTED"),
+                ))
+                if any(term in clean_heading.casefold() for term in (
+                    "limitation", "outlook", "future direction",
+                )):
+                    limitations.append(StatedLimitation(
+                        tagged_text, Provenance(doi, clean_heading, "NOT_REPORTED"),
+                    ))
+            for kind, label, caption in publisher_article.figures_tables:
+                figures.append(FigureTableRecord(
+                    kind=kind, label=label,
+                    caption=f"[Main Text, HTML] {caption}",
+                    provenance=Provenance(doi, "Figure/Table captions", label),
+                ))
+            if publisher_article.si_links:
+                links_text = "\n".join(
+                    f"[Main Text, HTML] {url}" for url in publisher_article.si_links
+                )
+                sections.append(PaperSection(
+                    "Supplementary Information Links", links_text,
+                    Provenance(doi, "Supplementary Information Links", "NOT_REPORTED"),
+                ))
+            return title
+
         parser = _PublisherHTMLParser()
         parser.feed(html)
         parser.close()
