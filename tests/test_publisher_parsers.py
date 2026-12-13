@@ -223,3 +223,58 @@ def test_fetch_html_only_never_probes_oa_pdf_or_pdf_fallback(tmp_path, monkeypat
     assert Path(result.main_html_path).is_file()
     assert not list(tmp_path.glob("*.pdf"))
     assert calls == [("10.1021/acscentsci.3c01173", None)]
+
+
+def test_elsevier_supports_body_class_and_section_id_dom_variants():
+    for wrapper in ('<div class="Body">', '<div class="outer"><div id="not-body">'):
+        html = (
+            "<html><body>" + wrapper
+            + '<section id="sec1"><h2>Introduction</h2><p>' + LONG_TEXT + "</p></section>"
+            + '<section id="sec2"><h2>Results</h2><p>' + LONG_TEXT + "</p></section>"
+            + "</div></body></html>"
+        )
+        result = parse_publisher_html(html, "10.1016/j.example.2026.12345")
+        assert result is not None
+        assert result.text_chars > 450
+
+    sections_html = (
+        "<html><body><main>"
+        + '<section id="sec1"><h2>Introduction</h2><p>' + LONG_TEXT + "</p></section>"
+        + '<section id="sec2"><h2>Results</h2><p>' + LONG_TEXT + "</p></section>"
+        + "</main></body></html>"
+    )
+    result = parse_publisher_html(
+        sections_html, "10.1016/j.example.2026.12345", minimum_text_chars=300,
+    )
+    assert result is not None
+    assert "Introduction" in " ".join(title for title, _ in result.sections)
+
+
+@pytest.mark.parametrize(
+    ("doi", "container"),
+    [
+        ("10.3389/fchem.2024.1234567", '<div class="JournalFullText">'),
+        ("10.1088/2053-1583/ad1234", '<div class="article-text">'),
+        ("10.1080/14686996.2024.1234567", '<div class="NLM_article-body">'),
+        ("10.26599/aps.2024.1234567", '<div class="article-content">'),
+    ],
+)
+def test_frontiers_iop_taylor_francis_and_sciopen_fallbacks(doi, container):
+    result = parse_publisher_html(_fixture(container), doi)
+    assert result is not None
+    assert result.text_chars > 450
+    assert any(label == "Figure 1" for _kind, label, _caption in result.figures_tables)
+
+
+def test_aip_oup_silverchair_chapter_paragraph_selector():
+    html = (
+        '<html><body><div class="widget-ArticleFulltext">'
+        '<h1>Silverchair Article</h1><h2>Methods</h2>'
+        '<div class="chapter-para">' + LONG_TEXT + "</div>"
+        '<h2>Results</h2><div class="chapter-para">' + LONG_TEXT + "</div>"
+        "</div></body></html>"
+    )
+    result = parse_publisher_html(html, "10.1093/nar/gkaf203")
+    assert result is not None
+    assert result.text_chars > 450
+    assert "12.5 ± 0.3 nm" in " ".join(text for _heading, text in result.sections)
