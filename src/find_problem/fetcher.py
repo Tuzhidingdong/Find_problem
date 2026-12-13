@@ -813,8 +813,6 @@ class LiteratureFetcher:
     def _resolve_elsevier_pii_from_crossref(self, doi: str) -> str | None:
         """Resolve a PII from Crossref alternative-id, link, or resource fields."""
         clean_doi = normalize_doi(doi)
-        self.last_headless_diagnostics = []
-        self._last_html_failure_reason = None
         if identify_publisher(clean_doi) != "elsevier":
             return None
         if self._elsevier_pii_lookup_doi == clean_doi:
@@ -1264,6 +1262,8 @@ class LiteratureFetcher:
     ) -> FetchResult:
         """Acquire cache, OA/PMC, public HTML, then WebVPN HTML; PDF is opt-in."""
         clean_doi = normalize_doi(doi)
+        self.last_headless_diagnostics = []
+        self._last_html_failure_reason = None
         if not clean_doi or "/" not in clean_doi:
             return FetchResult(
                 doi=clean_doi or str(doi),

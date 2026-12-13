@@ -67,9 +67,9 @@ def article_html() -> str:
         "<html><body><article>"
         "<h1>Full article title</h1>"
         "<section><h2>Introduction</h2><p>" + repeated * 9 + "</p></section>"
-        "<section><h2>Methods</h2><p>" + repeated * 5 + "</p></section>"
-        "<section><h2>Results</h2><p>" + repeated * 5 + "</p></section>"
-        "<section><h2>Discussion</h2><p>" + repeated * 5 + "</p></section>"
+        "<section><h2>Methods</h2><p>" + repeated * 10 + "</p></section>"
+        "<section><h2>Results</h2><p>" + repeated * 10 + "</p></section>"
+        "<section><h2>Discussion</h2><p>" + repeated * 10 + "</p></section>"
         "<figure><figcaption>Figure 1. The measured response across the full range.</figcaption></figure>"
         '<a href="https://publisher.example/article/suppinfo.pdf">Supporting Information</a>'
         "</article></body></html>"
