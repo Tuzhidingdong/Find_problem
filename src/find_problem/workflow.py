@@ -92,6 +92,21 @@ def _unresolved_problem_ids(gap_reports: list[tuple[Path, Mapping[str, Any]]]) -
     return result
 
 
+
+def _gap_coverage(gap_reports: list[tuple[Path, Mapping[str, Any]]]) -> tuple[bool, list[str]]:
+    expected: set[str] = set()
+    evaluated: set[str] = set()
+    for _, payload in gap_reports:
+        for row in _rows(payload, "problems", "open_problems"):
+            if isinstance(row, Mapping) and isinstance(row.get("problem_id"), str):
+                expected.add(row["problem_id"].strip())
+        for row in _rows(payload, "results", "gap_checks"):
+            if isinstance(row, Mapping) and isinstance(row.get("problem_id"), str):
+                evaluated.add(row["problem_id"].strip())
+    missing = sorted(expected - evaluated)
+    return bool(gap_reports) and bool(expected) and not missing, missing
+
+
 def _loop_payloads(run_dir: Path) -> list[tuple[Path, Mapping[str, Any]]]:
     result = []
     for path in sorted((run_dir / "loops").glob("*.loop.json")):
@@ -335,6 +350,7 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
     review_phase_complete = not missing
     gap_reports = _gap_reports(run_dir)
     unresolved_ids = _unresolved_problem_ids(gap_reports)
+    gap_coverage_complete, uncovered_problem_ids = _gap_coverage(gap_reports)
     recent_corpus = recent_dir / "recent_extracted_papers.json"
     recent_fetch = recent_dir / "fetch_results.json"
     recent_extract_complete = recent_corpus.is_file()
@@ -342,7 +358,7 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
 
     if not review_phase_complete:
         phase = "PHASE_1_REVIEWS"
-    elif not (recent_extract_complete and recent_fetch_complete and gap_reports):
+    elif not (recent_extract_complete and recent_fetch_complete and gap_coverage_complete):
         phase = "PHASE_2_GAP_CHECK"
         if recent_fetch_complete:
             completed.append("recent_fetch")
@@ -352,10 +368,12 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
             completed.append("recent_extraction")
         else:
             missing.append("recent_extraction")
-        if gap_reports:
+        if gap_coverage_complete:
             completed.append("gap_evaluation")
         else:
             missing.append("gap_evaluation")
+        if uncovered_problem_ids:
+            missing.append("uncovered_gap_results")
     else:
         completed.extend(["recent_fetch", "recent_extraction", "gap_evaluation"])
         loops = _loop_payloads(run_dir)
