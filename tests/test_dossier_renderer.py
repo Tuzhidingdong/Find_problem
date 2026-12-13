@@ -215,3 +215,23 @@ def test_proposal_narrative_rejects_uncited_factual_claims():
         assert "DOI list" in str(exc)
     else:
         raise AssertionError("uncited factual claims must be rejected")
+
+
+
+def test_dossier_lists_triaged_non_competing_count_and_reasons(tmp_path):
+    state = _state(tmp_path, "H-triaged", 88.0)
+    state._attempt_details["H-triaged"]["scoop_audit"]["blind_spot_dois"] = []
+    state._attempt_details["H-triaged"]["scoop_audit"]["triaged_non_competing"] = [
+        {"doi": "10.1234/math-background", "year": 2017,
+         "category": "background_theory",
+         "reason": "Early general mathematical method; no target-system overlap."},
+        {"doi": "10.1234/jmcms", "year": 2026,
+         "category": "off_domain",
+         "reason": "JMCMS is outside the chemistry/materials/physics scope."},
+    ]
+    report = render_research_dossier([state])
+    assert "经标题+摘要审计排除的非直接竞品/早期背景方法论文：** 2 项" in report
+    assert "10.1234/math-background" in report
+    assert "Early general mathematical method; no target-system overlap." in report
+    assert "10.1234/jmcms" in report
+    assert "JMCMS is outside the chemistry/materials/physics scope." in report

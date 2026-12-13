@@ -233,3 +233,30 @@ def test_loop_submit_accepts_topic_scores_and_persists_scorecard(tmp_path, monke
     card = saved._attempt_details["H-cli-score"]["topic_scorecard"]
     assert card["weighted_total"] == 100
     assert card["recommendation"] == "RECOMMEND"
+
+
+
+def test_triaged_non_competing_entries_do_not_cap_anti_scoop_score():
+    scoop = {
+        "total_candidates_screened": 42,
+        "blind_spot_dois": [],
+        "triaged_non_competing": [
+            {"doi": "10.1234/math-method", "year": 2018,
+             "category": "background_theory",
+             "reason": "Early general mathematical method, not the target system."},
+            {"doi": "10.1234/jmcms", "year": 2026,
+             "category": "off_domain",
+             "reason": "Journal and subject area are outside the target discipline."},
+        ],
+    }
+    card = score_topic(
+        _scores(), scoop_audit=scoop,
+        physical_precheck=_good_precheck(), gate_results=_good_gates(),
+    )
+    anti_scoop = next(
+        item for item in card.dimensions if item.name == "Anti-Scoop Confidence"
+    )
+    assert anti_scoop.capped_score == 5
+    assert anti_scoop.cap_reason is None
+    assert card.weighted_total == 100
+    assert card.recommendation == "RECOMMEND"

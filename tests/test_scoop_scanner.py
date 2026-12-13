@@ -563,3 +563,170 @@ def test_biomedical_context_classifier_uses_domain_context_not_generic_terms():
         "Clinical evaluation of patient outcomes after surgery.",
     )
     assert _is_biomedical_context("Health Sciences", "clinical biomaterial", "cell response")
+
+
+
+def test_math_and_cross_discipline_noise_is_excluded_from_topk():
+    records = [
+        PaperRecord(
+            doi="10.7777/math-journal",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            abstract="Spectral density operators and matrix convergence bounds.",
+            journal="Journal of Applied Mathematics",
+            subject_areas=["Applied Mathematics", "Statistics"],
+        ),
+        PaperRecord(
+            doi="10.7777/psychology",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            abstract="Behavioral and psychological responses.",
+            subject_areas=["Psychology", "Behavioral Sciences"],
+        ),
+        PaperRecord(
+            doi="10.7777/food-engineering",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            abstract="A food engineering process study.",
+            journal="Food Engineering",
+            subject_areas=["Food Science", "Agriculture"],
+        ),
+        PaperRecord(
+            doi="10.7777/jmcms",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            abstract="Mathematical computational methods.",
+            journal="JMCMS",
+        ),
+        PaperRecord(
+            doi="10.7777/continua",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            journal="Mechanics of Continua",
+        ),
+        PaperRecord(
+            doi="10.7777/humanities",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            subject_areas=["Humanities", "Education", "Business"],
+        ),
+        PaperRecord(
+            doi="10.7777/valid-chemistry",
+            title="Vacancy mediated electron transfer in copper oxide interface",
+            abstract="Electrode kinetics and solvent coordination.",
+            journal="Electrochimica Acta",
+            subject_areas=["Chemistry", "Materials Science"],
+        ),
+    ]
+    ranked = rank_nearest_competitors(
+        "Vacancy mediated electron transfer in copper oxide interface.",
+        "vacancy mediated electron transfer",
+        records,
+        target_system="copper oxide interface",
+        field_context="electrochemical materials",
+        top_k=10,
+    )
+    assert [row["doi"] for row in ranked] == ["10.7777/valid-chemistry"]
+
+
+def test_pure_mathematics_anchors_need_a_shared_physical_chemistry_anchor():
+    pure_math = PaperRecord(
+        doi="10.7777/pure-math",
+        title="Spectral density operator matrix theorem and convergence bounds",
+        abstract="A mathematical operator framework for matrix convergence.",
+        journal="Pure Mathematics",
+        subject_areas=["Mathematics", "Statistics"],
+    )
+    assert rank_nearest_competitors(
+        "Spectral density operator matrix theorem convergence bound",
+        "spectral density operator matrix theorem",
+        [pure_math],
+        target_system="Hilbert matrix",
+        top_k=5,
+    ) == []
+
+    chemistry_context = PaperRecord(
+        doi="10.7777/chem-math",
+        title="Spectral density operator analysis of electron transfer at an electrode",
+        abstract="DFT resolves the spectral density during catalytic electron transfer.",
+        journal="Journal of Physical Chemistry",
+    )
+    ranked = rank_nearest_competitors(
+        "Spectral density operator electron transfer at an electrode",
+        "spectral density operator electron transfer",
+        [chemistry_context],
+        target_system="electrode",
+        top_k=5,
+    )
+    assert [row["doi"] for row in ranked] == ["10.7777/chem-math"]
+
+
+def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_path, monkeypatch):
+    import find_problem.fetcher as fetcher_module
+    import find_problem.scoop_scanner as scanner_module
+
+    audit = {
+        "hypothesis_id": "H-resolve",
+        "target_system": "copper oxide interface",
+        "mechanism": "vacancy mediated electron transfer",
+        "total_candidates_screened": 42,
+        "nearest_competitors": [
+            {
+                "doi": "10.7777/cdp-success", "title": "A copper oxide methods study",
+                "abstract": "A general study of electrode and electron transfer.",
+                "year": 2023, "fulltext_status": "ACCESS_FAILED",
+            },
+            {
+                "doi": "10.7777/background", "title": "A general spectral density method framework",
+                "abstract": "A mathematical operator theorem and numerical convergence method.",
+                "journal": "Journal of Mathematical Methods", "year": 2018,
+                "fulltext_status": "ACCESS_FAILED",
+            },
+            {
+                "doi": "10.7777/off-domain", "title": "An unrelated mathematical computation study",
+                "abstract": "No copper oxide system or electron transfer is investigated.",
+                "journal": "JMCMS", "year": 2026, "fulltext_status": "ACCESS_FAILED",
+            },
+            {
+                "doi": "10.7777/recent-direct",
+                "title": "Vacancy mediated electron transfer in copper oxide interfaces",
+                "abstract": "The same copper oxide target system and mechanism are studied.",
+                "year": 2025, "fulltext_status": "ACCESS_FAILED",
+            },
+        ],
+        "blind_spot_dois": [
+            "10.7777/cdp-success", "10.7777/background",
+            "10.7777/off-domain", "10.7777/recent-direct",
+        ],
+    }
+
+    monkeypatch.setattr(fetcher_module, "LiteratureFetcher", lambda **kwargs: object())
+    calls = []
+
+    def retrieve(record, fetcher, output_dir, *, cdp_html=False):
+        calls.append((record.doi, cdp_html))
+        return ("OK", "Full-text body with electron transfer.") if record.doi.endswith("cdp-success") else (
+            "ACCESS_FAILED", ""
+        )
+
+    monkeypatch.setattr(scanner_module, "_retrieve_competitor_fulltext", retrieve)
+    audit_path = tmp_path / "scoop_audit.json"
+    output_path = tmp_path / "resolved.json"
+    triage_path = tmp_path / "triage.json"
+    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+    triage_path.write_text(json.dumps([
+        {"doi": "10.7777/background", "category": "background_theory",
+         "reason": "2018 general mathematical method paper; no copper oxide target system."},
+        {"doi": "10.7777/off-domain", "category": "off_domain",
+         "reason": "JMCMS journal is outside the chemistry/materials/physics scope."},
+        {"doi": "10.7777/recent-direct", "category": "background_theory",
+         "reason": "Reviewer claims it is background; must be rejected by direct-competitor guard."},
+    ]), encoding="utf-8")
+
+    assert main([
+        "resolve-blindspots", "--scoop-audit", str(audit_path),
+        "--output", str(output_path), "--cdp-html", "--triage", str(triage_path),
+        "--output-dir", str(tmp_path / "fulltext"),
+    ]) == 0
+    resolved = json.loads(output_path.read_text(encoding="utf-8"))
+    assert calls == [("10.7777/cdp-success", True), ("10.7777/background", True),
+                     ("10.7777/off-domain", True), ("10.7777/recent-direct", True)]
+    assert resolved["nearest_competitors"][0]["fulltext_status"] == "OK"
+    assert resolved["blind_spot_dois"] == ["10.7777/recent-direct"]
+    assert {row["doi"] for row in resolved["triaged_non_competing"]} == {
+        "10.7777/background", "10.7777/off-domain",
+    }
