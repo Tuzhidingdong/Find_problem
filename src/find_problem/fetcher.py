@@ -1,4 +1,4 @@
-"""Fail-closed three-tier article and supporting-information acquisition."""
+"""Fail-closed article acquisition with isolated headless HTML and gated PDF paths."""
 from __future__ import annotations
 
 import json
