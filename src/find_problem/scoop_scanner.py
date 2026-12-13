@@ -304,7 +304,7 @@ def _read_fulltext(record: PaperRecord, paths: dict[str, str | None]) -> str:
 def _retrieve_competitor_fulltext(
     record: PaperRecord, fetcher: Any, output_dir: Path, *, cdp_html: bool = False,
 ) -> tuple[str, str]:
-    """Try Tier1 public and Tier2 WebVPN full-text HTML without permitting VPN PDFs."""
+    """Retrieve OA/WebVPN HTML through requests and isolated headless rendering only."""
     from .fetcher import is_valid_pdf
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -312,12 +312,18 @@ def _retrieve_competitor_fulltext(
     paths: dict[str, str | None] = {"pdf": None, "xml": None, "html": None}
     if doi:
         fetch_options: dict[str, Any] = {
-            "paper": record, "include_si": False, "require_pdf": False,
-            "allow_vpn_pdf": False, "oa_only": False,
+            "paper": record,
+            "include_si": False,
+            "require_pdf": False,
+            "allow_vpn_pdf": False,
+            "oa_only": False,
         }
-        if cdp_html:
-            fetch_options.update({"cdp_html": True, "max_vpn_downloads": 0})
+        # Legacy cdp_html is accepted as a no-op; this workflow never attaches to Edge.
         result = fetcher.fetch(doi, output_dir, **fetch_options)
+        try:
+            fetcher._last_fulltext_method = getattr(result, "method_used", None)
+        except Exception:
+            pass
         status = str(getattr(result.main_status, "value", result.main_status)).upper()
         paths["pdf"] = getattr(result, "main_pdf_path", None)
         paths["xml"] = getattr(result, "main_xml_path", None)
@@ -480,10 +486,11 @@ def resolve_blindspots(
     cdp_html: bool = False, triage_records: list[dict[str, Any]] | None = None,
     output_dir: str | Path = "runs/blindspot_resolution", as_of_year: int,
 ) -> dict[str, Any]:
-    """Resolve Top-K blind spots by verified CDP extraction or auditable non-competitor triage.
+    """Resolve blind spots by requests/headless HTML retrieval or conservative triage.
 
-    Human triage never overrides same-system evidence, and recent mechanism-matched
-    competitors remain blind spots until their full text has actually been extracted.
+    When a fetcher is supplied, unread DOIs are always attempted using OA and WebVPN HTML;
+    this path never opens or attaches to a user-visible browser.
+    Human triage never overrides same-system evidence.
     """
     if not isinstance(audit, dict):
         raise TypeError("scoop audit must be a JSON object")
@@ -503,11 +510,10 @@ def resolve_blindspots(
         for row in competitors if normalize_doi(str(row.get("doi") or ""))
     }
     remaining = list(dict.fromkeys(normalize_doi(doi) for doi in blind_spots if normalize_doi(doi)))
-    resolved_by_cdp: list[str] = []
+    resolved_by_fulltext: list[str] = []
+    resolved_by_headless_html: list[str] = []
     out_dir = Path(output_dir).expanduser()
-    if cdp_html:
-        if fulltext_fetcher is None:
-            raise ValueError("CDP HTML resolution requires a full-text fetcher")
+    if fulltext_fetcher is not None:
         for doi in list(remaining):
             competitor = competitor_by_doi.get(doi)
             if competitor is None:
@@ -524,13 +530,18 @@ def resolve_blindspots(
                 open_access_pdf=str(competitor.get("open_access_pdf") or NOT_REPORTED),
             )
             status, full_text = _retrieve_competitor_fulltext(
-                record, fulltext_fetcher, out_dir / re.sub(r"[^A-Za-z0-9_-]+", "_", doi)[:80],
-                cdp_html=True,
+                record, fulltext_fetcher,
+                out_dir / re.sub(r"[^A-Za-z0-9_-]+", "_", doi)[:80],
             )
             competitor["fulltext_status"] = status
+            fetch_method = getattr(fulltext_fetcher, "_last_fulltext_method", None)
+            if fetch_method:
+                competitor["fulltext_method"] = str(fetch_method)
             if status == "OK" and full_text.strip():
                 remaining.remove(doi)
-                resolved_by_cdp.append(doi)
+                resolved_by_fulltext.append(doi)
+                if fetch_method == "Tier2_Headless_HTML":
+                    resolved_by_headless_html.append(doi)
 
     existing_triaged = audit.get("triaged_non_competing", [])
     if not isinstance(existing_triaged, list) or not all(isinstance(row, dict) for row in existing_triaged):
@@ -571,10 +582,36 @@ def resolve_blindspots(
         remaining.remove(doi)
         moved.append(row)
 
+    # A .s001-style SI DOI follows its parent only when the parent is already
+    # explicitly confirmed non-competing in the audit's triage record.
+    for doi in list(remaining):
+        match = re.match(r"^(?P<parent>.+)\.s\d{3,}$", doi, re.I)
+        parent_doi = normalize_doi(match.group("parent")) if match else ""
+        if not parent_doi or parent_doi not in triaged_dois:
+            continue
+        row = {
+            "doi": doi,
+            "parent_doi": parent_doi,
+            "year": None,
+            "category": "si_of_non_competing_parent",
+            "reason": (
+                "Supporting-information DOI grouped with its parent, which was already "
+                "confirmed non-competing after full-text review."
+            ),
+        }
+        existing_triaged.append(row)
+        triaged_dois.add(doi)
+        remaining.remove(doi)
+        moved.append(row)
     audit["blind_spot_dois"] = remaining
     audit["triaged_non_competing"] = existing_triaged
-    audit["cdp_html_resolved_dois"] = list(dict.fromkeys(
-        [*audit.get("cdp_html_resolved_dois", []), *resolved_by_cdp]
+    audit["fulltext_resolved_dois"] = list(dict.fromkeys(
+        [*audit.get("fulltext_resolved_dois", []), *resolved_by_fulltext]
     ))
+    audit["headless_html_resolved_dois"] = list(dict.fromkeys(
+        [*audit.get("headless_html_resolved_dois", []), *resolved_by_headless_html]
+    ))
+    # Keep a backwards-compatible field; CDP is no longer invoked.
+    audit.setdefault("cdp_html_resolved_dois", [])
     audit["triage_added_count"] = len(moved)
     return audit

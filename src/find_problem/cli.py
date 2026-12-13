@@ -759,15 +759,12 @@ def _resolve_blindspots(args: argparse.Namespace) -> int:
         if not isinstance(audit, dict):
             raise ValueError("--scoop-audit must contain a JSON object")
         triage_records = _triage_records(_read_json_file(args.triage)) if args.triage else None
-        fetcher = None
-        if bool(getattr(args, "cdp_html", False)):
-            from find_problem.fetcher import LiteratureFetcher
+        from find_problem.fetcher import LiteratureFetcher
 
-            config = _load_config("config/sources.yaml")
-            vpn_config = dict(config.get("vpn") or {})
-            vpn_config["daily_limit"] = 0
-            config["vpn"] = vpn_config
-            fetcher = LiteratureFetcher(config=config)
+        config = _load_config(getattr(args, "config", "config/sources.yaml"))
+        # Keep the configured WebVPN cookies and heartbeat for automatic HTML resolution.
+        # PDF requests remain explicitly disabled inside _retrieve_competitor_fulltext.
+        fetcher = LiteratureFetcher(config=config)
         output_dir = Path(args.output_dir).expanduser()
         resolved = resolve_blindspots(
             audit, fulltext_fetcher=fetcher,
@@ -779,7 +776,8 @@ def _resolve_blindspots(args: argparse.Namespace) -> int:
         _write_json(output_path, resolved)
         print(json.dumps({
             "output_file": str(output_path),
-            "cdp_html_resolved_dois": resolved.get("cdp_html_resolved_dois", []),
+            "fulltext_resolved_dois": resolved.get("fulltext_resolved_dois", []),
+            "headless_html_resolved_dois": resolved.get("headless_html_resolved_dois", []),
             "triaged_non_competing": resolved.get("triaged_non_competing", []),
             "blind_spot_dois": resolved.get("blind_spot_dois", []),
         }, ensure_ascii=False, indent=2))
@@ -1300,17 +1298,18 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     scoop.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
     scoop.add_argument(
         "--cdp-html", action="store_true",
-        help="try zero-PDF-quota Edge CDP rendered HTML retrieval for Top-K competitors",
+        help="legacy compatibility flag; isolated headless HTML retrieval is automatic",
     )
     scoop.set_defaults(handler=defaults["scoop-scan"])
 
     resolve = subparsers.add_parser(
-        "resolve-blindspots", help="resolve existing Top-K blind spots by CDP HTML or audited triage"
+        "resolve-blindspots", help="resolve Top-K blind spots via HTTP/headless HTML or audited triage"
     )
     resolve.add_argument("--scoop-audit", required=True, help="existing scoop_audit.json")
     resolve.add_argument("--output", required=True, help="write the updated audit JSON here")
     resolve.add_argument("--cdp-html", action="store_true",
-                         help="try Edge CDP rendered HTML without consuming WebVPN PDF quota")
+                         help="legacy compatibility flag; isolated headless HTML is automatic")
+    resolve.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
     resolve.add_argument("--triage", help="JSON list of {doi, category, reason} exclusion decisions")
     resolve.add_argument("--output-dir", default="runs/blindspot_resolution")
     resolve.set_defaults(handler=defaults["resolve-blindspots"])
