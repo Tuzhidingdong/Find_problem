@@ -136,9 +136,9 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
                 f"find-problem fetch --manifest {reviews}/review_fetch_manifest.json "
                 f"--output-dir {reviews} --oa-only"
             )
-        if "review_extract_and_mine" in missing:
+        if "review_extraction" in missing or "review_problem_mining" in missing:
             commands.extend([
-                f"find-problem extract --doi <REVIEW_DOI> --pdf|--xml|--html <LOCAL_FILE> "
+                f"find-problem extract --doi <REVIEW_DOI> --xml <LOCAL_XML> "
                 f"--output {reviews}/extracted",
                 f"find-problem mine-reviews --extracted-paper {reviews}/extracted/<REVIEW>.json "
                 f"--review-year <YEAR> --output {reviews}/open_problems_<REVIEW>.json",
@@ -151,7 +151,7 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
             )
         if "recent_extract" in missing:
             commands.append(
-                f"find-problem extract --doi <RECENT_DOI> --pdf|--xml|--html <LOCAL_FILE> "
+                f"find-problem extract --doi <RECENT_DOI> --xml <LOCAL_XML> "
                 f"--output {recent}/extracted"
             )
             commands.append(
@@ -161,7 +161,8 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
         if "gap_evaluation" in missing:
             commands.append(
                 f"find-problem verify-gaps --problems {reviews}/open_problems_<REVIEW>.json "
-                f"--run-id {run_id} --output {recent}/gap_report_<REVIEW>.json"
+                f"--run-id {run_id} --output-root {run_dir.parent} "
+                f"--output {recent}/gap_report_<REVIEW>.json"
             )
     elif phase == "PHASE_3_HYPOTHESIS_LOOP":
         if "loop_initialization" in missing:
