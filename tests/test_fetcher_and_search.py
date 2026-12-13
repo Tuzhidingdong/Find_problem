@@ -254,8 +254,10 @@ def test_rsc_landing_extracts_articlehtml_link_before_generic_fallback():
     base = PROXY_BASES["rsc"]
     article = (
         "<article><h1>RSC Communication</h1>"
-        + "<p>" + ("Substantive research text and reported experimental evidence. " * 60) + "</p>"
-        + "<p>" + ("Further measurements and mechanistic interpretation. " * 60) + "</p>"
+        + "".join(
+            "<p>" + ("Substantive research text and reported experimental evidence. " * 60) + "</p>"
+            for _ in range(5)
+        )
         + "</article>"
     )
     landing = FakeResponse(
