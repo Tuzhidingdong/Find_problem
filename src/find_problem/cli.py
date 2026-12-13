@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "scoop-scan", "resolve-blindspots", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report", "run")
+COMMAND_NAMES = ("search", "scoop-scan", "resolve-blindspots", "fetch", "check-publishers", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report", "run")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -1190,6 +1190,196 @@ def _doctor(args: argparse.Namespace) -> int:
     return 0 if ready else 1
 
 
+DEFAULT_PUBLISHER_SAMPLES: dict[str, str] = {
+    "acs": "10.1021/acscentsci.3c01173",
+    "rsc": "10.1039/D4SC04519J",
+    "elsevier": "10.1016/j.heliyon.2024.e25776",
+    "wiley": "10.1002/ece3.11698",
+    "nature": "10.1038/s41467-026-78161-0",
+    "springer": "10.1007/s00216-026-06781-y",
+    "science": "10.1126/sciadv.adx3420",
+    "aip": "10.1063/5.0216374",
+    "oup": "10.1093/nar/gkaf203",
+    "mdpi": "10.3390/ma18235412",
+}
+PUBLISHER_DIAGNOSTIC_METHODS = {
+    "Tier1_OA_HTML", "Tier2_WebVPN_HTML", "Tier2_Headless_HTML",
+}
+
+
+def _publisher_sample_rows(args: argparse.Namespace) -> list[dict[str, str]]:
+    from find_problem.fetcher import identify_publisher
+    from find_problem.search_engine import normalize_doi
+
+    requested = [
+        item.strip().casefold()
+        for item in str(getattr(args, "publishers", "") or "").split(",")
+        if item.strip()
+    ] or list(DEFAULT_PUBLISHER_SAMPLES)
+    aliases = {"springer-nature": "springer", "science/pnas": "science"}
+    requested = list(dict.fromkeys(aliases.get(item, item) for item in requested))
+    unknown = sorted(set(requested) - set(DEFAULT_PUBLISHER_SAMPLES))
+    if unknown:
+        raise ValueError("unsupported publisher key(s): " + ", ".join(unknown))
+
+    samples: list[dict[str, str]] = []
+    manifest_path = getattr(args, "sample_manifest", None)
+    if manifest_path:
+        payload = _read_json_file(manifest_path)
+        if isinstance(payload, dict) and not any(
+            key in payload for key in ("cases", "items", "doi", "samples")
+        ):
+            raw_rows: list[Any] = []
+            for publisher, value in payload.items():
+                values = value if isinstance(value, list) else [value]
+                for item in values:
+                    raw_rows.append(
+                        {"publisher": publisher, **item}
+                        if isinstance(item, dict)
+                        else {"publisher": publisher, "doi": item}
+                    )
+        elif isinstance(payload, dict) and isinstance(payload.get("samples"), list):
+            raw_rows = payload["samples"]
+        else:
+            raw_rows = _manifest_items(payload)
+
+        for index, row in enumerate(raw_rows):
+            if isinstance(row, str):
+                row = {"doi": row}
+            if not isinstance(row, dict):
+                raise ValueError(f"sample manifest entry {index} must be a DOI or object")
+            doi = normalize_doi(str(row.get("doi") or row.get("DOI") or ""))
+            if not doi or "/" not in doi:
+                raise ValueError(f"sample manifest entry {index} has an invalid DOI")
+            publisher = aliases.get(
+                str(row.get("publisher") or row.get("publisher_key") or "").casefold(),
+                str(row.get("publisher") or row.get("publisher_key") or "").casefold(),
+            )
+            if not publisher:
+                publisher = identify_publisher(doi)
+            if publisher not in requested:
+                continue
+            samples.append({"publisher": publisher, "doi": doi})
+    else:
+        samples = [
+            {"publisher": publisher, "doi": DEFAULT_PUBLISHER_SAMPLES[publisher]}
+            for publisher in requested
+        ]
+
+    present = {item["publisher"] for item in samples}
+    missing = [publisher for publisher in requested if publisher not in present]
+    if missing:
+        raise ValueError(
+            "sample manifest has no DOI for selected publisher(s): " + ", ".join(missing)
+        )
+    return samples
+
+
+def _check_publishers(args: argparse.Namespace) -> int:
+    """Probe publisher full-text HTML with a hard zero-WebVPN-PDF policy."""
+    try:
+        from find_problem.extractor import LiteratureExtractor
+        from find_problem.fetcher import LiteratureFetcher, is_valid_article_html
+
+        config = _load_config(args.config)
+        fetcher = LiteratureFetcher(config=config)
+        output_path = Path(args.output).expanduser()
+        html_dir = output_path.parent / ".publisher_check_html"
+        html_dir.mkdir(parents=True, exist_ok=True)
+        extractor = LiteratureExtractor()
+        rows: list[dict[str, Any]] = []
+
+        for sample in _publisher_sample_rows(args):
+            publisher, doi = sample["publisher"], sample["doi"]
+            row: dict[str, Any] = {
+                "publisher": publisher, "doi": doi, "method": "FAILED",
+                "valid_html": False, "extracted_sections": 0,
+                "extracted_words": 0, "figures": 0, "error_reason": None,
+            }
+            try:
+                result = fetcher.fetch(
+                    doi, html_dir / publisher,
+                    include_si=False,
+                    require_pdf=False,
+                    allow_vpn_pdf=False,
+                    oa_only=False,
+                    max_vpn_downloads=0,
+                    html_only=True,
+                )
+                method = str(getattr(result, "method_used", "") or "")
+                html_path = getattr(result, "main_html_path", None)
+                main_ok = str(getattr(result, "main_status", "")) in ("OK", "MainFetchStatus.OK")
+                html_bytes = Path(html_path).read_bytes() if html_path else b""
+                valid_html = bool(main_ok and html_bytes and is_valid_article_html(html_bytes))
+                row["valid_html"] = valid_html
+                if valid_html:
+                    row["method"] = method if method in PUBLISHER_DIAGNOSTIC_METHODS else "FAILED"
+                    extracted = extractor.extract(doi, html_path=html_path)
+                    substantive_sections = [
+                        section for section in extracted.sections
+                        if section.title.casefold() not in (
+                            "title", "supplementary information links",
+                        )
+                    ]
+                    row["extracted_sections"] = len(substantive_sections)
+                    row["extracted_words"] = sum(
+                        len(section.text.split()) for section in substantive_sections
+                    )
+                    row["figures"] = len(extracted.figures_tables)
+                    if not substantive_sections or row["extracted_words"] < 100:
+                        row["method"] = "FAILED"
+                        row["error_reason"] = "html_extraction_below_minimum_quality"
+                else:
+                    row["method"] = "FAILED"
+                    row["error_reason"] = (
+                        getattr(result, "error_reason", None)
+                        or "no_valid_full_text_html"
+                    )
+            except Exception as exc:
+                row["method"] = "FAILED"
+                row["error_reason"] = f"{type(exc).__name__}: {exc}"
+            rows.append(row)
+
+        report = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "quota_policy": {
+                "allow_vpn_pdf": False,
+                "max_vpn_downloads": 0,
+                "html_only": True,
+                "include_si_pdf": False,
+            },
+            "results": rows,
+            "summary": {
+                "publishers_checked": len(rows),
+                "valid_html": sum(bool(item["valid_html"]) for item in rows),
+                "successful_extractions": sum(item["method"] != "FAILED" for item in rows),
+                "failed": sum(item["method"] == "FAILED" for item in rows),
+            },
+        }
+        _write_json(output_path, report)
+        columns = (
+            "Publisher", "DOI", "Method", "Valid HTML", "Extracted Sections",
+            "Extracted Words", "Figures", "Error Reason",
+        )
+        print(" | ".join(columns))
+        print("-+-".join("-" * len(column) for column in columns))
+        for item in rows:
+            values = (
+                item["publisher"], item["doi"], item["method"],
+                "YES" if item["valid_html"] else "NO",
+                str(item["extracted_sections"]), str(item["extracted_words"]),
+                str(item["figures"]), str(item["error_reason"] or ""),
+            )
+            print(" | ".join(values))
+        print(f"\nJSON report: {output_path}")
+        print(json.dumps(report["summary"], ensure_ascii=False))
+        return 0 if report["summary"]["failed"] == 0 else 1
+    except Exception as exc:
+        print(f"check-publishers: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+
 def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argparse.ArgumentParser:
     """Build the CLI with working defaults and an injectable handler override seam."""
     defaults: dict[str, CommandHandler] = {
@@ -1197,6 +1387,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
         "scoop-scan": _scoop_scan,
         "resolve-blindspots": _resolve_blindspots,
         "fetch": _fetch,
+        "check-publishers": _check_publishers,
         "extract": _extract,
         "audit": _audit,
         "doctor": _doctor,
@@ -1268,6 +1459,24 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     fetch.add_argument("--save-figures", action="store_true",
                        help="save article figures from the rendered Edge page as WeChat-named PNG assets")
     fetch.set_defaults(handler=defaults["fetch"])
+
+    check_publishers = subparsers.add_parser(
+        "check-publishers", help="diagnose publisher online full-text HTML and extraction quality"
+    )
+    check_publishers.add_argument("--config", default="config/sources.yaml")
+    check_publishers.add_argument(
+        "--publishers",
+        default="acs,rsc,elsevier,wiley,nature,springer,science,aip,oup,mdpi",
+        help="comma-separated publisher keys",
+    )
+    check_publishers.add_argument(
+        "--sample-manifest", help="JSON file with publisher/DOI samples"
+    )
+    check_publishers.add_argument(
+        "--output", default="runs/publisher_check.json",
+        help="write detailed JSON diagnostics to this path",
+    )
+    check_publishers.set_defaults(handler=defaults["check-publishers"])
 
     extract = subparsers.add_parser("extract", help="extract sections, figures, values, and limitations")
     extract.add_argument("--doi", required=True)
