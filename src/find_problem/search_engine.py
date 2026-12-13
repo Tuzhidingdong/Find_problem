@@ -444,7 +444,7 @@ class SearchEngine:
                 cursor = next_cursor
         return self._merge_records(records)[:limit]
 
-    def _pubmed(    def _pubmed(self, query: str, year_from: int | None,
+    def _pubmed(self, query: str, year_from: int | None,
                 year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         terms = [f"({query})"]
         if reviews_only:
