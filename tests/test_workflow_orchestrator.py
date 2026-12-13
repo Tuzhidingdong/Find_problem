@@ -204,3 +204,22 @@ def test_finalize_returns_ranked_top_one_and_remaining_blindspots(
     assert summary["recommendation"] == "RECOMMEND"
     assert summary["remaining_blind_spot_count"] == 1
     assert (run_dir / "reports" / "research_dossier.md").is_file()
+
+
+def test_run_cli_exposes_init_and_status_commands(tmp_path: Path, capsys) -> None:
+    from find_problem.cli import main
+
+    assert main([
+        "run", "init", "--topic", "CLI topic", "--run-id", "cli-run",
+        "--output-root", str(tmp_path),
+    ]) == 0
+    initialized = json.loads(capsys.readouterr().out)
+    assert initialized["run_id"] == "cli-run"
+    assert (tmp_path / "cli-run" / "run_manifest.json").is_file()
+
+    assert main([
+        "run", "status", "--run-id", "cli-run", "--output-root", str(tmp_path),
+    ]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["phase"] == "PHASE_1_REVIEWS"
+    assert status["next_commands"]
