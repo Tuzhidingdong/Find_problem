@@ -4,13 +4,27 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import urlsplit
+
+
+_EDGE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.4402.55"
+)
+_INIT_SCRIPT = "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+_BLOCKED_RESOURCE_TYPES = {"image", "font", "media"}
+_AD_HOST_MARKERS = (
+    "doubleclick.net", "googlesyndication.com", "googletagmanager.com",
+    "google-analytics.com", "adservice.", "/ads/", "/advertisement/",
+)
 
 
 class HeadlessHTMLReader:
-    """Render publisher pages in a fresh context with headless mode forced on."""
+    """Render publisher pages in a fresh, non-persistent context with headless forced on."""
 
-    def __init__(self, *, navigation_timeout_ms: int = 35_000) -> None:
-        self.navigation_timeout_ms = max(1_000, int(navigation_timeout_ms))
+    def __init__(self, *, navigation_timeout_ms: int = 8_000) -> None:
+        self.navigation_timeout_ms = min(8_000, max(1_000, int(navigation_timeout_ms)))
+        self.last_diagnostics: list[dict[str, Any]] = []
 
     @staticmethod
     def _cookies_from_vpn_json(vpn_session: Any | None) -> list[dict[str, Any]]:
@@ -59,6 +73,59 @@ class HeadlessHTMLReader:
             cookies.append(cookie)
         return cookies
 
+    @staticmethod
+    def _is_cloudflare_challenge(html: str) -> bool:
+        lowered = (html or "").casefold()
+        return "just a moment" in lowered or "cf-browser-verification" in lowered
+
+    @staticmethod
+    def _is_paywall(html: str) -> bool:
+        lowered = (html or "").casefold()
+        return any(marker in lowered for marker in (
+            "purchase this article", "rent this article", "subscribe to read",
+            "institutional access required", "access through your institution",
+            "available to subscribers only", "sign in to access this content",
+            "you do not have access to this article",
+        ))
+
+    def _record(
+        self,
+        *,
+        url: str | None,
+        http_status: int | None,
+        page_title: str | None,
+        failure_code: str | None,
+        error: BaseException | None = None,
+        stage: str = "page",
+    ) -> None:
+        safe_url = None
+        if url:
+            try:
+                parts = urlsplit(url)
+                safe_url = f"{parts.scheme}://{parts.netloc}{parts.path}"
+            except ValueError:
+                safe_url = None
+        item: dict[str, Any] = {
+            "url": safe_url,
+            "http_status": http_status,
+            "page_title": page_title,
+            "failure_code": failure_code,
+            "stage": stage,
+        }
+        if error is not None:
+            item["error_type"] = type(error).__name__
+        self.last_diagnostics.append(item)
+
+    @staticmethod
+    def _route_unneeded_resources(route: Any) -> None:
+        request = getattr(route, "request", None)
+        resource_type = str(getattr(request, "resource_type", "") or "").casefold()
+        url = str(getattr(request, "url", "") or "").casefold()
+        if resource_type in _BLOCKED_RESOURCE_TYPES or any(marker in url for marker in _AD_HOST_MARKERS):
+            route.abort()
+        else:
+            route.continue_()
+
     def read_article(
         self,
         candidate_urls: Iterable[str],
@@ -68,10 +135,10 @@ class HeadlessHTMLReader:
     ) -> tuple[str | None, str | None]:
         """Return validated rendered HTML and final URL, or (None, None) on failure.
 
-        Playwright is a lazy optional dependency. Each call launches a new Chromium
-        browser with headless=True and a non-persistent context; it never uses CDP,
-        the user's Edge process, or a persistent browser profile.
+        Each call launches a fresh browser in headless mode. It never uses CDP, the
+        user's Edge process, a persistent profile, or a visible browser window.
         """
+        self.last_diagnostics = []
         urls = list(dict.fromkeys(
             str(url).strip()
             for url in candidate_urls
@@ -81,54 +148,155 @@ class HeadlessHTMLReader:
             return None, None
         try:
             from playwright.sync_api import sync_playwright
-        except (ImportError, OSError):
+        except (ImportError, OSError) as exc:
+            self._record(
+                url=None, http_status=None, page_title=None,
+                failure_code="PLAYWRIGHT_LAUNCH_FAILED", error=exc, stage="import",
+            )
             return None, None
 
         timeout_ms = self.navigation_timeout_ms
         if timeout is not None:
             try:
-                timeout_ms = max(1_000, int(float(timeout) * 1000))
+                timeout_ms = min(timeout_ms, max(1_000, int(float(timeout) * 1000)))
             except (TypeError, ValueError):
                 pass
+        timeout_ms = min(timeout_ms, 8_000)
         cookies = self._cookies_from_vpn_json(vpn_session)
 
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
+                browser = None
+                launch_args = {
+                    "headless": True,
+                    "args": ["--disable-blink-features=AutomationControlled"],
+                }
                 try:
-                    context = browser.new_context()
+                    browser = playwright.chromium.launch(channel="msedge", **launch_args)
+                except Exception as edge_error:
+                    self._record(
+                        url=None, http_status=None, page_title=None,
+                        failure_code="PLAYWRIGHT_LAUNCH_FAILED",
+                        error=edge_error, stage="msedge_fallback",
+                    )
                     try:
+                        browser = playwright.chromium.launch(**launch_args)
+                    except Exception as chromium_error:
+                        self._record(
+                            url=None, http_status=None, page_title=None,
+                            failure_code="PLAYWRIGHT_LAUNCH_FAILED",
+                            error=chromium_error, stage="chromium_launch",
+                        )
+                        return None, None
+
+                try:
+                    context = browser.new_context(
+                        user_agent=_EDGE_USER_AGENT,
+                        viewport={"width": 1440, "height": 900},
+                        locale="en-US",
+                    )
+                    try:
+                        context.add_init_script(_INIT_SCRIPT)
+                        context.route("**/*", self._route_unneeded_resources)
                         if cookies:
                             context.add_cookies(cookies)
                         for url in urls[:30]:
                             page = context.new_page()
+                            status: int | None = None
+                            title: str | None = None
+                            failure_code: str | None = None
                             try:
                                 page.set_default_navigation_timeout(timeout_ms)
-                                page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                                response = page.goto(
+                                    url, wait_until="domcontentloaded",
+                                    timeout=min(timeout_ms, 8_000),
+                                )
+                                raw_status = getattr(response, "status", None)
+                                status = int(raw_status) if raw_status is not None else None
+                                try:
+                                    title = str(page.title() or "")
+                                except Exception:
+                                    title = None
+
+                                html = page.content()
+                                if self._is_cloudflare_challenge(html) or (
+                                    title and self._is_cloudflare_challenge(title)
+                                ):
+                                    # Detect challenge shells before spending the general DOM budget.
+                                    try:
+                                        page.wait_for_function(
+                                            """() => {
+                                                const text = (document.title || '') + ' ' +
+                                                    (document.documentElement?.innerHTML || '');
+                                                return !/Just a moment|cf-browser-verification/i.test(text);
+                                            }""",
+                                            timeout=6_000,
+                                        )
+                                    except Exception:
+                                        pass
+                                    html = page.content()
+                                    try:
+                                        title = str(page.title() or title or "")
+                                    except Exception:
+                                        pass
+                                    if self._is_cloudflare_challenge(html) or (
+                                        title and self._is_cloudflare_challenge(title)
+                                    ):
+                                        self._record(
+                                            url=url, http_status=status, page_title=title,
+                                            failure_code="CLOUDFLARE_CHALLENGE",
+                                        )
+                                        continue
+
                                 try:
                                     page.wait_for_function(
                                         """() => {
                                             const root = document.querySelector(
-                                                'article, [itemprop="articleBody"], main'
+                                                'article, [itemprop="articleBody"], main, #body, .Body'
                                             );
-                                            return !!root && (root.innerText || '').trim().length > 700;
+                                            return !!root && (root.innerText || '').trim().length > 1200;
                                         }""",
-                                        timeout=min(timeout_ms, 12_000),
+                                        timeout=min(timeout_ms, 8_000),
                                     )
                                 except Exception:
-                                    # Bespoke publishers may not expose standard article DOM.
-                                    pass
-                                try:
-                                    page.wait_for_load_state("networkidle", timeout=2_500)
-                                except Exception:
+                                    # Some publishers expose article text through custom DOM nodes.
                                     pass
                                 html = page.content()
-                                from .fetcher import is_valid_article_html
 
-                                if is_valid_article_html(html):
-                                    return html, str(getattr(page, "url", "") or url)
-                            except Exception:
-                                continue
+                                if status == 403:
+                                    failure_code = "HTTP_403"
+                                elif status is not None and status >= 400:
+                                    failure_code = "VALIDATION_FAILED"
+                                elif self._is_paywall(html):
+                                    failure_code = "PAYWALL"
+                                else:
+                                    from .fetcher import is_valid_article_html
+                                    if is_valid_article_html(html):
+                                        self._record(
+                                            url=url, http_status=status, page_title=title,
+                                            failure_code=None,
+                                        )
+                                        return html, str(getattr(page, "url", "") or url)
+                                    failure_code = "VALIDATION_FAILED"
+                                self._record(
+                                    url=url, http_status=status, page_title=title,
+                                    failure_code=failure_code,
+                                )
+                            except Exception as exc:
+                                message = str(exc).casefold()
+                                failure_code = (
+                                    "TIMEOUT" if "timeout" in message or "timed out" in message
+                                    else "VALIDATION_FAILED"
+                                )
+                                try:
+                                    if title is None:
+                                        title = str(page.title() or "")
+                                except Exception:
+                                    pass
+                                self._record(
+                                    url=url, http_status=status, page_title=title,
+                                    failure_code=failure_code, error=exc,
+                                )
                             finally:
                                 try:
                                     page.close()
@@ -144,7 +312,9 @@ class HeadlessHTMLReader:
                         browser.close()
                     except Exception:
                         pass
-        except Exception:
-            # Missing browser binaries, blocked launches, and rendering timeouts are optional.
-            return None, None
+        except Exception as exc:
+            self._record(
+                url=None, http_status=None, page_title=None,
+                failure_code="PLAYWRIGHT_LAUNCH_FAILED", error=exc, stage="browser_context",
+            )
         return None, None

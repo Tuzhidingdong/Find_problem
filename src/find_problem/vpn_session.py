@@ -50,7 +50,7 @@ class _CookieSetter:
 class _UrllibSession:
     """Small requests-like adapter used when the optional requests package is absent."""
     def __init__(self) -> None:
-        self.headers: dict[str, str] = {"User-Agent": "Find_problem/0.1"}
+        self.headers: dict[str, str] = dict(DESKTOP_BROWSER_HEADERS)
         self.jar = http.cookiejar.CookieJar()
         self.cookies = _CookieSetter(self.jar)
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
@@ -72,13 +72,64 @@ class _UrllibSession:
         return _UrllibResponse(response, body, int(response.status), response.geturl(), response.headers)
 
 
+DESKTOP_BROWSER_HEADERS: dict[str, str] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.4402.55"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
+    "Cache-Control": "max-age=0",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+    "Sec-CH-UA": '"Microsoft Edge";v="159", "Chromium";v="159", "Not_A Brand";v="24"',
+    "Sec-CH-UA-Mobile": "?0",
+    "Sec-CH-UA-Platform": '"Windows"',
+}
+
+
+def _apply_browser_headers(session: Any) -> Any:
+    headers = getattr(session, "headers", None)
+    if headers is not None and hasattr(headers, "update"):
+        headers.update(DESKTOP_BROWSER_HEADERS)
+    return session
+
+
 def create_http_session() -> Any:
-    """Create a requests.Session when available, otherwise a stdlib-compatible session."""
+    """Prefer curl_cffi's Edge TLS impersonation, then requests/stdlib fallbacks."""
+    try:
+        from curl_cffi import requests as curl_requests  # type: ignore
+    except ImportError:
+        curl_requests = None
+
+    if curl_requests is not None:
+        for impersonate in ("edge", "chrome"):
+            try:
+                return _apply_browser_headers(
+                    curl_requests.Session(impersonate=impersonate)
+                )
+            except TypeError:
+                # Older releases and test doubles may not accept impersonate=.
+                try:
+                    return _apply_browser_headers(curl_requests.Session())
+                except Exception:
+                    break
+            except Exception:
+                continue
+
     try:
         import requests  # type: ignore
     except ImportError:
-        return _UrllibSession()
-    return requests.Session()
+        return _apply_browser_headers(_UrllibSession())
+    try:
+        session = requests.Session()
+    except TypeError:
+        # Preserve compatibility with lightweight mocked Session factories.
+        session = requests.Session()
+    return _apply_browser_headers(session)
 
 
 def _response_text(response: Any) -> str:
@@ -152,12 +203,7 @@ class VpnSession:
     def _ensure_http_session(self) -> Any:
         if self.session is None:
             self.session = self._session_factory()
-            self.session.headers.update({
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                              "AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0",
-                "Accept": "text/html,application/xhtml+xml,application/xml,application/pdf,*/*;q=0.8",
-                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-            })
+            _apply_browser_headers(self.session)
         return self.session
 
     def load_cookies(self) -> int:

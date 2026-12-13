@@ -742,10 +742,10 @@ def test_scoop_scan_reads_tier2_webvpn_html_without_spending_pdf_quota(tmp_path)
     )
     article_html = (
         "<html><body><article><h1>Vacancy mediated charge transfer at copper oxide interfaces</h1>"
-        "<section><h2>Introduction</h2><p>" + body_text * 4 + "</p></section>"
-        "<section><h2>Methods</h2><p>" + body_text * 4 + "</p></section>"
-        "<section><h2>Results</h2><p>" + body_text * 4 + "</p></section>"
-        "<section><h2>Discussion</h2><p>" + body_text * 4 + "</p></section>"
+        "<section><h2>Introduction</h2><p>" + body_text * 6 + "</p></section>"
+        "<section><h2>Methods</h2><p>" + body_text * 6 + "</p></section>"
+        "<section><h2>Results</h2><p>" + body_text * 6 + "</p></section>"
+        "<section><h2>Discussion</h2><p>" + body_text * 6 + "</p></section>"
         "</article></body></html>"
     ).encode("utf-8")
 

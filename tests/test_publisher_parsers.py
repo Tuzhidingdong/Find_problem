@@ -17,7 +17,7 @@ LONG_TEXT = (
     "the control remained unchanged across three independent measurements. "
     "This observation supports a quantitative comparison between the initial and "
     "final states and preserves the reported experimental context. "
-) * 2
+) * 6
 
 
 def _fixture(container_open: str, *, figure_class: str = "article_figure") -> str:
@@ -278,3 +278,33 @@ def test_aip_oup_silverchair_chapter_paragraph_selector():
     assert result is not None
     assert result.text_chars > 450
     assert "12.5 ± 0.3 nm" in " ".join(text for _heading, text in result.sections)
+
+
+
+def test_elsevier_window_preloaded_state_and_section_class_are_parsed():
+    embedded = (
+        '<section class="section" id="sec-introduction">'
+        '<h2>Introduction</h2><p>' + LONG_TEXT + '</p></section>'
+        '<section class="section" id="sec-results">'
+        '<h2>Results</h2><p>' + LONG_TEXT + '</p>'
+        '<figure><figcaption>Figure 3: Hydrated ScienceDirect caption.</figcaption></figure>'
+        '</section>'
+        '<a href="/suppl/elsevier-state-s1.pdf">Supporting Information</a>'
+    )
+    state = {"article": {"articleBody": embedded}}
+    script = "window.__PRELOADED_STATE__ = " + json.dumps(state) + ";"
+    html = (
+        '<html><head><link rel="canonical" '
+        'href="https://www.sciencedirect.com/science/article/pii/S123456789"></head>'
+        '<body><main id="body"><div class="loading-shell">Loading article</div></main>'
+        '<script>' + script + '</script></body></html>'
+    )
+    result = parse_publisher_html(html, "10.1016/j.example.2026.12345")
+
+    assert result is not None
+    assert result.publisher == "elsevier"
+    headings = " ".join(title for title, _body in result.sections)
+    assert "Introduction" in headings
+    assert "Results" in headings
+    assert any(label == "Figure 3" for _kind, label, _caption in result.figures_tables)
+    assert any("elsevier-state-s1.pdf" in link for link in result.si_links)

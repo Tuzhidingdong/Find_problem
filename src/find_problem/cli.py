@@ -1326,9 +1326,15 @@ def _check_publishers(args: argparse.Namespace) -> int:
                         len(section.text.split()) for section in substantive_sections
                     )
                     row["figures"] = len(extracted.figures_tables)
-                    if not substantive_sections or row["extracted_words"] < 100:
+                    if not substantive_sections or row["extracted_words"] < 500:
                         row["method"] = "FAILED"
-                        row["error_reason"] = "html_extraction_below_minimum_quality"
+                        row["error_reason"] = "extracted_words_below_500"
+                        diagnostic = (
+                            getattr(result, "error_reason", None)
+                            or getattr(fetcher, "_last_html_failure_reason", None)
+                        )
+                        if diagnostic:
+                            row["error_reason"] += f"; {diagnostic}"
                 else:
                     row["method"] = "FAILED"
                     row["error_reason"] = (

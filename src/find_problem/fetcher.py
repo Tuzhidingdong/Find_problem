@@ -66,7 +66,7 @@ def is_valid_pdf(content: bytes | bytearray | None, minimum_size: int = 200_000)
 
 
 def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
-    """Accept substantive publisher full text, never login, paywall, or abstract stubs."""
+    """Accept substantive full-text HTML only; reject short abstract shells (including Elsevier)."""
     if not content:
         return False
     html = (
@@ -95,39 +95,67 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         r"(?:password|passwd|username|用户名|密码)", lowered
     ):
         return False
+
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer)\b[^>]*>.*?</\1\s*>",
+        r"<(script|style|noscript|nav|header|footer|aside)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
+    )
+    # Exclude common citation/reference and recommendation containers before word counting.
+    cleaned = re.sub(
+        r"<([a-z][a-z0-9]*)\b[^>]*(?:id|class)\s*=\s*['\"][^'\"]*"
+        r"(?:references?|ref-list|bibliography|citation-list|related-articles?|"
+        r"recommendations?|site-navigation|navbar|cookie-banner|metrics-panel)"
+        r"[^'\"]*['\"][^>]*>.*?</\1\s*>",
+        " ", cleaned, flags=re.I | re.S,
     )
     plain = re.sub(r"<[^>]+>", " ", cleaned)
     plain = re.sub(r"\s+", " ", unescape(plain)).strip()
-    if len(plain) < 900:
+    words = plain.split()
+    if len(words) < 600:
         return False
+
     has_article_structure = bool(
         re.search(r"<(?:article|main|section)\b", cleaned, re.I)
         or re.search(r"""itemprop\s*=\s*["']articleBody["']""", cleaned, re.I)
     )
-    headings = {
+    heading_texts = [
         re.sub(r"<[^>]+>", " ", match.group(1)).strip().casefold()
         for match in re.finditer(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", cleaned, re.I | re.S)
-    }
-    major = ("introduction", "results", "discussion", "methods", "methodology",
-             "materials and methods", "conclusions", "conclusion")
-    substantive_headings = sum(
-        1 for term in major if any(term in heading for heading in headings)
-    )
+    ]
+    shell_headings = {"abstract", "highlights", "outline", "graphical abstract"}
+    non_shell_headings = [
+        heading for heading in heading_texts
+        if heading and not any(marker in heading for marker in shell_headings)
+    ]
     paragraphs = re.findall(r"<p\b[^>]*>(.*?)</p\s*>", cleaned, re.I | re.S)
-    substantive_paragraphs = sum(
-        1 for paragraph in paragraphs
-        if len(re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", paragraph))).strip()) >= 80
-    )
-    # Communications and Letters often use bespoke headings or no section headings.
-    # Five substantial body paragraphs plus 2,500 text characters are sufficient evidence.
-    if len(plain) >= 2500 and substantive_paragraphs >= 5:
-        return True
-    # Retain compatibility with established publisher pages that expose conventional
-    # section headings but wrap paragraphs in non-standard markup.
-    return len(plain) >= 900 and has_article_structure and substantive_headings >= 2
+    substantive_paragraphs = []
+    for paragraph in paragraphs:
+        paragraph_text = re.sub(r"<[^>]+>", " ", paragraph)
+        paragraph_words = re.sub(r"\s+", " ", unescape(paragraph_text)).strip().split()
+        if len(paragraph_words) >= 80:
+            substantive_paragraphs.append(paragraph_words)
+
+    # A long abstract alone is not full text: require a real section or multiple body paragraphs.
+    if not has_article_structure:
+        return False
+    if not non_shell_headings and len(substantive_paragraphs) < 2:
+        return False
+    return bool(non_shell_headings or len(substantive_paragraphs) >= 2)
+
+
+def _is_cloudflare_challenge_html(html: str) -> bool:
+    lowered = (html or "").casefold()
+    return "just a moment" in lowered or "cf-browser-verification" in lowered
+
+
+def _is_paywall_html(html: str) -> bool:
+    lowered = (html or "").casefold()
+    return any(marker in lowered for marker in (
+        "purchase this article", "rent this article", "subscribe to read",
+        "institutional access required", "access through your institution",
+        "available to subscribers only", "sign in to access this content",
+        "you do not have access to this article",
+    ))
 
 
 def is_valid_pmc_xml(content: bytes | bytearray | Path | None) -> bool:
@@ -497,6 +525,19 @@ class LiteratureFetcher:
         self._last_webvpn_si_urls: list[str] = []
         self._last_resolved_elsevier_pii: str | None = None
         self._elsevier_pii_lookup_doi: str | None = None
+        self.last_headless_diagnostics: list[dict[str, Any]] = []
+        self._last_html_failure_reason: str | None = None
+
+    def _headless_failure_reason(self) -> str | None:
+        for diagnostic in reversed(self.last_headless_diagnostics):
+            code = str(diagnostic.get("failure_code") or "")
+            if not code:
+                continue
+            status = diagnostic.get("http_status")
+            if code == "CLOUDFLARE_CHALLENGE" and status:
+                return f"CLOUDFLARE_CHALLENGE({status})"
+            return code
+        return self._last_html_failure_reason
 
     def _download_si_files(
         self,
@@ -937,6 +978,7 @@ class LiteratureFetcher:
         """Try public, headless full-text HTML routes before any authenticated route."""
         candidates = self._build_public_html_candidates(doi, paper)
         self._last_webvpn_si_urls = []
+        self._last_html_failure_reason = None
         state = "ACCESS_FAILED"
         seen = set()
         index = 0
@@ -960,7 +1002,15 @@ class LiteratureFetcher:
                     if direct not in seen and direct not in candidates:
                         candidates.insert(index, direct)
                 # Capture PII before handling 401/403; redirects and headers still matter.
-                if status in (401, 403):
+                if status == 403:
+                    self._last_html_failure_reason = (
+                        "CLOUDFLARE_CHALLENGE(403)"
+                        if _is_cloudflare_challenge_html(html) else "HTTP_403"
+                    )
+                    state = "PAYWALL_OR_UNSUPPORTED"
+                    continue
+                if status == 401:
+                    self._last_html_failure_reason = "PAYWALL"
                     state = "PAYWALL_OR_UNSUPPORTED"
                     continue
                 if status != 200 or is_webvpn_login_response(response):
@@ -969,6 +1019,10 @@ class LiteratureFetcher:
                     self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
+                if _is_paywall_html(html):
+                    self._last_html_failure_reason = "PAYWALL"
+                elif html:
+                    self._last_html_failure_reason = "VALIDATION_FAILED"
                 if identify_publisher(doi) == "rsc":
                     base = "https://pubs.rsc.org/"
                     for raw in re.findall(r"""href\s*=\s*["']([^"']*articlehtml[^"']*)["']""", html, re.I):
@@ -994,6 +1048,9 @@ class LiteratureFetcher:
         self._webvpn_authenticated = bool(authenticated)
         if not authenticated:
             state = getattr(self.vpn, "auth_state", "ACCESS_FAILED")
+            self._last_html_failure_reason = (
+                "AUTH_EXPIRED" if state == "AUTH_EXPIRED" else self._last_html_failure_reason
+            )
             return None, "AUTH_EXPIRED" if state == "AUTH_EXPIRED" else "ACCESS_FAILED", candidates
         session = getattr(self.vpn, "session", None)
         if session is None:
@@ -1022,10 +1079,16 @@ class LiteratureFetcher:
                 if is_webvpn_login_response(response):
                     state = "AUTH_EXPIRED"
                     self._webvpn_authenticated = False
+                    self._last_html_failure_reason = "AUTH_EXPIRED"
                     continue
                 if status in (401, 403):
                     state = "AUTH_EXPIRED"
                     self._webvpn_authenticated = False
+                    self._last_html_failure_reason = (
+                        "CLOUDFLARE_CHALLENGE(403)"
+                        if status == 403 and _is_cloudflare_challenge_html(html)
+                        else "HTTP_403" if status == 403 else "AUTH_EXPIRED"
+                    )
                     continue
                 if status != 200:
                     continue
@@ -1033,6 +1096,10 @@ class LiteratureFetcher:
                 if is_valid_article_html(html):
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
+                if _is_paywall_html(html):
+                    self._last_html_failure_reason = "PAYWALL"
+                elif html:
+                    self._last_html_failure_reason = "VALIDATION_FAILED"
                 if identify_publisher(doi) == "rsc":
                     for raw in re.findall(r"""href\s*=\s*["']([^"']*articlehtml[^"']*)["']""", html, re.I):
                         link = urljoin(effective_url, unescape(raw))
@@ -1195,6 +1262,8 @@ class LiteratureFetcher:
     ) -> FetchResult:
         """Acquire cache, OA/PMC, public HTML, then WebVPN HTML; PDF is opt-in."""
         clean_doi = normalize_doi(doi)
+        self.last_headless_diagnostics = []
+        self._last_html_failure_reason = None
         if not clean_doi or "/" not in clean_doi:
             return FetchResult(
                 doi=clean_doi or str(doi),
@@ -1317,6 +1386,12 @@ class LiteratureFetcher:
                     )
                 except Exception:
                     rendered_html, rendered_url = None, None
+                self.last_headless_diagnostics = list(
+                    getattr(self.headless_reader, "last_diagnostics", []) or []
+                )
+                headless_reason = self._headless_failure_reason()
+                if headless_reason:
+                    self._last_html_failure_reason = headless_reason
                 if rendered_html and is_valid_article_html(rendered_html):
                     article_html = rendered_html
                     html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
@@ -1391,18 +1466,7 @@ class LiteratureFetcher:
                         error_reason="vpn_quota_ledger_unavailable",
                     )
 
-        if main_bytes is None and not oa_only and vpn_pdf_allowed and self.edge_cdp_fallback is not None:
-            candidate_urls = list(dict.fromkeys(
-                oa_candidates + vpn_candidates + self._build_publisher_candidates(clean_doi)
-                + self._build_publisher_html_candidates(clean_doi, paper)
-                + [f"https://doi.org/{clean_doi}"]
-            ))
-            try:
-                browser_bytes = self.edge_cdp_fallback(clean_doi, candidate_urls)
-            except Exception:
-                browser_bytes = None
-            if is_valid_pdf(browser_bytes, self.min_pdf_bytes):
-                main_bytes, method = bytes(browser_bytes), "Tier3_Edge_CDP"
+        # Visible Edge/CDP fallbacks are intentionally disabled. Rendering is headless-only.
 
         if main_bytes is None:
             status = (
@@ -1412,7 +1476,8 @@ class LiteratureFetcher:
             )
             detail = (
                 "oa_only_html_unavailable" if oa_only else
-                "html_paywall_or_unsupported_route" if not vpn_pdf_allowed else
+                (self._headless_failure_reason() or self._last_html_failure_reason
+                 or "html_paywall_or_unsupported_route") if not vpn_pdf_allowed else
                 "no_verified_pdf_downloaded"
             )
             if self.last_xml_path:
