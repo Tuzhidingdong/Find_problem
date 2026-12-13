@@ -192,6 +192,7 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
     oa = RoutingSession(handler)
     vpn_http = QueueSession([
         FakeResponse(status=404, content=b"HTML full text unavailable"),
+        FakeResponse(status=404, content=b"Alternative HTML route unavailable"),
         FakeResponse(content=pdf_bytes(), headers={"Content-Type": "application/pdf"}),
     ])
     vpn = FakeVPN(vpn_http, events=timeline)
@@ -201,15 +202,81 @@ def test_oa_attempt_precedes_webvpn_fallback_and_only_verified_pdf_succeeds(tmp_
     )
     paper = PaperRecord(doi="10.1021/example", open_access_pdf="https://oa.test/article.pdf")
 
-    result = fetcher.fetch("10.1021/example", tmp_path, paper=paper, include_si=False)
+    result = fetcher.fetch(
+        "10.1021/example", tmp_path, paper=paper, include_si=False, allow_vpn_pdf=True,
+    )
 
     assert result.main_status is MainFetchStatus.OK
     assert result.method_used == "Tier2_UCAS_WebVPN"
     assert result.main_pdf_path is not None
     assert timeline.index("https://oa.test/article.pdf") < timeline.index("vpn-auth")
     assert vpn.calls == 1
-    assert vpn_http.calls[0][0] == PROXY_BASES["acs"] + "doi/10.1021/example"
-    assert vpn_http.calls[1][0] == PROXY_BASES["acs"] + "doi/pdf/10.1021/example"
+    assert vpn_http.calls[0][0] == PROXY_BASES["acs"] + "doi/full/10.1021/example"
+    assert vpn_http.calls[1][0] == PROXY_BASES["acs"] + "doi/10.1021/example"
+    assert vpn_http.calls[2][0] == PROXY_BASES["acs"] + "doi/pdf/10.1021/example"
+
+
+def test_publisher_html_route_registry_covers_major_publishers():
+    fetcher = LiteratureFetcher()
+    expected = {
+        "10.1063/": "aip", "10.1103/": "aps", "10.1093/": "oup",
+        "10.1088/": "iop", "10.1080/": "tandf", "10.3390/": "mdpi",
+        "10.3389/": "frontiers", "10.26599/": "sciopen",
+        "10.2139/": "ssrn", "10.26434/": "chemrxiv",
+    }
+    for prefix, publisher in expected.items():
+        assert identify_publisher(prefix + "example") == publisher
+
+    acs = fetcher._build_publisher_html_candidates("10.1021/example")
+    wiley = fetcher._build_publisher_html_candidates("10.1002/example")
+    rsc = fetcher._build_publisher_html_candidates("10.1039/d6eb00186f")
+    assert acs[0].endswith("/doi/full/10.1021/example")
+    assert acs[1].endswith("/doi/10.1021/example")
+    assert wiley[0].endswith("/doi/full/10.1002/example")
+    assert not any("/doi/epdf/" in url for url in wiley)
+    assert any("/en/content/articlehtml/2026/eb/d6eb00186f" in url for url in rsc)
+
+
+def test_elsevier_pii_html_route_is_derived_from_paper_landing_urls():
+    fetcher = LiteratureFetcher()
+    paper = PaperRecord(
+        doi="10.1016/j.jnoncrysol.2026.123456",
+        urls=["https://www.sciencedirect.com/science/article/pii/S0022309326001234"],
+    )
+    candidates = fetcher._build_publisher_html_candidates(paper.doi, paper)
+
+    assert candidates[0].endswith("/science/article/pii/S0022309326001234")
+
+
+def test_rsc_landing_extracts_articlehtml_link_before_generic_fallback():
+    from find_problem.fetcher import _response_html
+
+    base = PROXY_BASES["rsc"]
+    article = (
+        "<article><h1>RSC Communication</h1>"
+        + "<p>" + ("Substantive research text and reported experimental evidence. " * 60) + "</p>"
+        + "<p>" + ("Further measurements and mechanistic interpretation. " * 60) + "</p>"
+        + "</article>"
+    )
+    landing = FakeResponse(
+        url=base + "doi/10.1039/d6eb00186f",
+        content=(
+            '<html><body><a href="https://pubs.rsc.org/en/content/articlehtml/2026/eb/d6eb00186f">'
+            "Read HTML</a></body></html>"
+        ).encode(),
+    )
+    vpn_http = QueueSession([
+        landing,
+        FakeResponse(content=article.encode(), url=base + "en/content/articlehtml/2026/eb/d6eb00186f"),
+    ])
+    fetcher = LiteratureFetcher(vpn_session=FakeVPN(vpn_http))
+
+    html, status, candidates = fetcher._webvpn_fetch_html("10.1039/d6eb00186f")
+
+    assert status == "OK"
+    assert html == article
+    assert any("articlehtml/2026/eb/d6eb00186f" in url for url in candidates)
+    assert vpn_http.calls[1][0].endswith("articlehtml/2026/eb/d6eb00186f")
 
 
 def test_rsc_doi_fallback_derives_article_pdf_url_for_2026_and_2019():
