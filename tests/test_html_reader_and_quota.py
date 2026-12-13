@@ -98,7 +98,7 @@ def test_webvpn_full_text_html_precedes_pdf_and_costs_zero_quota(tmp_path):
 
     fetcher, vpn, vpn_session, quota_path = build_fetcher(tmp_path, vpn_handler)
     result = fetcher.fetch(
-        "10.1021/acs.html-reader", tmp_path, include_si=False,
+        "10.1021/acs.html-reader", tmp_path, include_si=True,
     )
 
     assert result.main_status is MainFetchStatus.OK
