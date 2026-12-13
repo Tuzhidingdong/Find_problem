@@ -214,11 +214,20 @@ class SearchEngine:
             pdf = best.get("pdf_url") or NOT_REPORTED
             primary_location = item.get("primary_location") or {}
             primary_source = primary_location.get("source") or {}
+            primary_topic = item.get("primary_topic") or {}
+            subject_areas = _list_or_not_reported([
+                topic_part.get("display_name")
+                for topic_part in (primary_topic.get("domain"), primary_topic.get("field"))
+                if isinstance(topic_part, Mapping)
+                and isinstance(topic_part.get("display_name"), str)
+                and topic_part.get("display_name").strip()
+            ])
             records.append(PaperRecord(
                 doi=doi or NOT_REPORTED, title=title, authors=_list_or_not_reported(authors),
                 journal=_as_text(primary_source.get("display_name")),
                 year=_year(item.get("publication_year")), abstract=_openalex_abstract(item.get("abstract_inverted_index")),
                 urls=_list_or_not_reported(urls), open_access_pdf=pdf, source="OpenAlex",
+                subject_areas=subject_areas,
             ))
         return records
 
@@ -283,6 +292,10 @@ class SearchEngine:
                 year=_year(pub_date.get("date-parts", [[None]])[0]),
                 abstract=_as_text(item.get("abstract")), urls=_list_or_not_reported(links),
                 open_access_pdf=pdf, source=source_name, is_preprint=is_preprint,
+                subject_areas=_list_or_not_reported([
+                    _as_text(subject) for subject in (item.get("subject") or [])
+                    if isinstance(subject, str) and subject.strip()
+                ]),
             ))
         return records
 
@@ -470,11 +483,11 @@ class SearchEngine:
             else:
                 current = merged[index]
                 for field in ("doi", "title", "authors", "journal", "year", "abstract",
-                              "urls", "open_access_pdf", "si_urls"):
+                              "urls", "open_access_pdf", "si_urls", "subject_areas"):
                     old_value, new_value = getattr(current, field), getattr(incoming, field)
                     if not _has_value(old_value) and _has_value(new_value):
                         setattr(current, field, new_value)
-                    elif field in ("urls", "si_urls") and isinstance(old_value, list) and isinstance(new_value, list):
+                    elif field in ("urls", "si_urls", "subject_areas") and isinstance(old_value, list) and isinstance(new_value, list):
                         setattr(current, field, list(dict.fromkeys(old_value + new_value)))
                 sources = list(dict.fromkeys(
                     [part for part in str(current.source).split(";") if part and part != NOT_REPORTED]
@@ -506,6 +519,7 @@ class SearchEngine:
         output_root: str | Path | None = None,
         reviews_only: bool = False,
         include_preprints: bool = True,
+        exclude_biomedical_providers: bool = False,
     ) -> list[PaperRecord]:
         """Search all enabled metadata APIs, deduplicate, and save runs/<run_id>/search_results.json."""
         if not isinstance(query, str) or not query.strip():
@@ -520,9 +534,12 @@ class SearchEngine:
         providers = [
             ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results, reviews_only)),
             ("Crossref", lambda: self._crossref(query, year_from, year_to, max_results, reviews_only)),
-            ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only)),
-            ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only)),
         ]
+        if not exclude_biomedical_providers:
+            providers.extend([
+                ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only)),
+                ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only)),
+            ])
         if include_preprints:
             providers.extend([
                 ("CrossrefPreprints", lambda: self._crossref(
@@ -565,7 +582,8 @@ class SearchEngine:
             "run_id": run_id,
             "query": query,
             "filters": {"year_from": year_from, "year_to": year_to, "journal": journal,
-                        "reviews_only": reviews_only, "include_preprints": include_preprints},
+                        "reviews_only": reviews_only, "include_preprints": include_preprints,
+                        "exclude_biomedical_providers": exclude_biomedical_providers},
             "providers": [name for name, _ in providers],
             "provider_errors": self.last_errors,
             "result_count": len(filtered),

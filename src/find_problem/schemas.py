@@ -82,6 +82,7 @@ class PaperRecord:
     si_urls: list[str] | str = NOT_REPORTED
     source: str = NOT_REPORTED
     is_preprint: bool = False
+    subject_areas: list[str] | str = NOT_REPORTED
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
