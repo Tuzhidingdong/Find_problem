@@ -35,6 +35,10 @@ DOI_PUBLISHERS = (
     ("10.1039/", "rsc"), ("10.1021/", "acs"), ("10.1002/", "wiley"),
     ("10.1007/", "springer"), ("10.1038/", "nature"), ("10.1016/", "elsevier"),
     ("10.1126/", "science"), ("10.1073/", "pnas"),
+    ("10.1063/", "aip"), ("10.1103/", "aps"), ("10.1093/", "oup"),
+    ("10.1088/", "iop"), ("10.1080/", "tandf"), ("10.3390/", "mdpi"),
+    ("10.3389/", "frontiers"), ("10.26599/", "sciopen"),
+    ("10.2139/", "ssrn"), ("10.26434/", "chemrxiv"),
 )
 
 
@@ -100,8 +104,6 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         re.search(r"<(?:article|main|section)\b", cleaned, re.I)
         or re.search(r"""itemprop\s*=\s*["']articleBody["']""", cleaned, re.I)
     )
-    if not has_article_structure:
-        return False
     headings = {
         re.sub(r"<[^>]+>", " ", match.group(1)).strip().casefold()
         for match in re.finditer(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", cleaned, re.I | re.S)
@@ -111,7 +113,18 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     substantive_headings = sum(
         1 for term in major if any(term in heading for heading in headings)
     )
-    return substantive_headings >= 2
+    paragraphs = re.findall(r"<p\b[^>]*>(.*?)</p\s*>", cleaned, re.I | re.S)
+    substantive_paragraphs = sum(
+        1 for paragraph in paragraphs
+        if len(re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", paragraph))).strip()) >= 80
+    )
+    # Communications and Letters often use bespoke headings or no section headings.
+    # Five substantial body paragraphs plus 2,500 text characters are sufficient evidence.
+    if len(plain) >= 2500 and substantive_paragraphs >= 5:
+        return True
+    # Retain compatibility with established publisher pages that expose conventional
+    # section headings but wrap paragraphs in non-standard markup.
+    return len(plain) >= 900 and has_article_structure and substantive_headings >= 2
 
 
 def is_valid_pmc_xml(content: bytes | bytearray | Path | None) -> bool:
@@ -709,31 +722,186 @@ class LiteratureFetcher:
             return [f"{base}doi/pdf/{doi}", f"{base}doi/{doi}"]
         return []
 
-    def _build_publisher_html_candidates(self, doi: str) -> list[str]:
-        """Build WebVPN publisher landing/full-text routes independently of PDF routes."""
+    @staticmethod
+    def _rsc_articlehtml_paths(doi: str) -> list[str]:
+        suffix = doi.split("/", 1)[1].strip().lower() if "/" in doi else ""
+        match = re.match(r"^([cd])(\d)([a-z]{2})[0-9a-z]+$", suffix)
+        if not match:
+            return []
+        year = (2020 if match.group(1) == "d" else 2010) + int(match.group(2))
+        journal = match.group(3)
+        return [f"en/content/articlehtml/{year}/{journal}/{suffix}"]
+
+    @staticmethod
+    def _find_elsevier_pii(values: Iterable[str]) -> str | None:
+        for value in values:
+            match = re.search(r"(?<![A-Z0-9])(S[0-9X]{16})(?![A-Z0-9])", str(value), re.I)
+            if match:
+                return match.group(1).upper()
+        return None
+
+    def _build_public_html_candidates(
+        self, doi: str, paper: PaperRecord | None = None,
+    ) -> list[str]:
+        """Build direct public full-text routes and metadata landing URLs (zero VPN quota)."""
+        publisher = identify_publisher(doi)
+        suffix = doi.split("/", 1)[1] if "/" in doi else doi
+        paper_urls = _as_urls(paper.urls) if paper is not None else []
+        candidates: list[str] = []
+
+        if publisher == "acs":
+            candidates.extend([
+                f"https://pubs.acs.org/doi/full/{quote(doi, safe='/')}",
+                f"https://pubs.acs.org/doi/{quote(doi, safe='/')}",
+            ])
+        elif publisher == "wiley":
+            candidates.extend([
+                f"https://onlinelibrary.wiley.com/doi/full/{quote(doi, safe='/')}",
+                f"https://onlinelibrary.wiley.com/doi/{quote(doi, safe='/')}",
+            ])
+        elif publisher == "rsc":
+            candidates.append(f"https://pubs.rsc.org/doi/{quote(doi, safe='/')}")
+            candidates.extend(
+                urljoin("https://pubs.rsc.org/", path)
+                for path in self._rsc_articlehtml_paths(doi)
+            )
+        elif publisher == "elsevier":
+            pii = self._find_elsevier_pii(paper_urls)
+            if pii:
+                candidates.append(f"https://www.sciencedirect.com/science/article/pii/{pii}")
+        elif publisher == "nature":
+            candidates.append(f"https://www.nature.com/articles/{quote(suffix, safe='')}")
+        elif publisher == "springer":
+            encoded = quote(doi, safe="/")
+            candidates.extend([
+                f"https://link.springer.com/article/{encoded}",
+                f"https://link.springer.com/chapter/{encoded}",
+            ])
+        elif publisher in ("science", "pnas"):
+            host = "www.science.org" if publisher == "science" else "www.pnas.org"
+            candidates.append(f"https://{host}/doi/full/{quote(doi, safe='/')}")
+        elif publisher == "aip":
+            candidates.append(f"https://pubs.aip.org/doi/full/{quote(doi, safe='/')}")
+        elif publisher == "oup":
+            candidates.append(f"https://academic.oup.com/doi/full/{quote(doi, safe='/')}")
+        elif publisher == "mdpi":
+            candidates.append(f"https://www.mdpi.com/{quote(suffix, safe='/')}")
+        elif publisher == "frontiers":
+            candidates.append(f"https://www.frontiersin.org/search?query={quote(doi)}")
+        elif publisher == "iop":
+            candidates.append(f"https://iopscience.iop.org/article/{quote(doi, safe='/')}")
+        elif publisher == "tandf":
+            candidates.append(f"https://www.tandfonline.com/doi/full/{quote(doi, safe='/')}")
+        elif publisher == "aps":
+            candidates.append(f"https://journals.aps.org/search?q={quote(doi)}")
+
+        # Search-provided landing URLs may expose routes not derivable from the DOI.
+        for url in paper_urls:
+            lowered = url.casefold()
+            if not re.search(r"(?:\.pdf(?:$|[?#])|/pdf(?:/|$))", lowered):
+                candidates.append(url)
+        candidates.append(f"https://doi.org/{doi}")
+        return list(dict.fromkeys(candidates))
+
+    def _build_publisher_html_candidates(
+        self, doi: str, paper: PaperRecord | None = None,
+    ) -> list[str]:
+        """Build WebVPN HTML routes from configured publisher proxy bases."""
         publisher = identify_publisher(doi)
         base = str(self.proxy_bases.get(publisher) or "").rstrip("/") + "/"
         if base == "/":
             return []
         encoded_doi = quote(doi, safe="/")
         suffix = doi.split("/", 1)[1] if "/" in doi else doi
-        if publisher == "nature":
+        paper_urls = _as_urls(paper.urls) if paper is not None else []
+        paths: list[str] = []
+        if publisher == "acs":
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "wiley":
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "rsc":
+            paths = [f"doi/{encoded_doi}", *self._rsc_articlehtml_paths(doi)]
+        elif publisher == "elsevier":
+            pii = self._find_elsevier_pii(paper_urls)
+            if pii is None:
+                pii = getattr(self, "_last_resolved_elsevier_pii", None)
+            if pii:
+                paths = [f"science/article/pii/{pii}"]
+            else:
+                paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "nature":
             paths = [f"articles/{quote(suffix, safe='')}"]
         elif publisher == "springer":
             paths = [f"article/{encoded_doi}", f"chapter/{encoded_doi}"]
-        elif publisher == "wiley":
-            paths = [f"doi/epdf/{encoded_doi}", f"doi/{encoded_doi}"]
-        elif publisher == "rsc":
-            paths = [f"doi/{encoded_doi}"]
-        elif publisher in ("acs", "elsevier", "science", "pnas"):
-            paths = [f"doi/{encoded_doi}"]
+        elif publisher in ("science", "pnas"):
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "aip":
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "oup":
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher == "iop":
+            paths = [f"article/{encoded_doi}", f"doi/full/{encoded_doi}"]
+        elif publisher == "tandf":
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        elif publisher in ("aps", "mdpi", "frontiers", "sciopen", "ssrn", "chemrxiv"):
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
         else:
-            paths = []
-        return [urljoin(base, path) for path in paths]
+            paths = [f"doi/full/{encoded_doi}", f"doi/{encoded_doi}"]
+        return list(dict.fromkeys(urljoin(base, path) for path in paths))
 
-    def _webvpn_fetch_html(self, doi: str) -> tuple[str | None, str, list[str]]:
+    def _fetch_public_article_html(
+        self, doi: str, paper: PaperRecord | None = None,
+    ) -> tuple[str | None, str, list[str]]:
+        """Try public, headless full-text HTML routes before any authenticated route."""
+        candidates = self._build_public_html_candidates(doi, paper)
+        self._last_webvpn_si_urls = []
+        state = "ACCESS_FAILED"
+        seen = set()
+        index = 0
+        while index < len(candidates) and index < 30:
+            url = candidates[index]
+            index += 1
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                response = self._get(self.session, url)
+                status = int(getattr(response, "status_code", 0) or 0)
+                if status in (401, 403):
+                    state = "PAYWALL_OR_UNSUPPORTED"
+                    continue
+                if status != 200 or is_webvpn_login_response(response):
+                    continue
+                html = _response_html(response)
+                effective_url = str(getattr(response, "url", "") or url)
+                if identify_publisher(doi) == "elsevier":
+                    pii = self._find_elsevier_pii([effective_url, html])
+                    if pii:
+                        self._last_resolved_elsevier_pii = pii
+                        proxy_routes = self._build_publisher_html_candidates(doi, paper)
+                        self._last_elsevier_proxy_html_candidates = proxy_routes
+                        direct = f"https://www.sciencedirect.com/science/article/pii/{pii}"
+                        if direct not in seen and direct not in candidates:
+                            candidates.insert(index, direct)
+                if is_valid_article_html(html):
+                    self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
+                    self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+                    return html, "OK", candidates
+                if identify_publisher(doi) == "rsc":
+                    base = "https://pubs.rsc.org/"
+                    for raw in re.findall(r"""href\s*=\s*["']([^"']*articlehtml[^"']*)["']""", html, re.I):
+                        link = urljoin(effective_url, unescape(raw))
+                        if re.match(r"^https?://pubs\.rsc\.org/", link, re.I):
+                            link = re.sub(r"^https?://pubs\.rsc\.org/", base, link, count=1, flags=re.I)
+                        if link not in seen and link not in candidates:
+                            candidates.insert(index, link)
+            except Exception:
+                continue
+        return None, state, candidates
+
+    def _webvpn_fetch_html(self, doi: str, paper: PaperRecord | None = None) -> tuple[str | None, str, list[str]]:
         """Read publisher full-text HTML through WebVPN without touching the PDF ledger."""
-        candidates = self._build_publisher_html_candidates(doi)
+        candidates = self._build_publisher_html_candidates(doi, paper)
         self._last_webvpn_si_urls = []
         if not candidates:
             return None, "ACCESS_FAILED", []
@@ -749,7 +917,14 @@ class LiteratureFetcher:
         if session is None:
             return None, "ACCESS_FAILED", candidates
         state = "ACCESS_FAILED"
-        for url in candidates:
+        seen = set()
+        index = 0
+        while index < len(candidates) and index < 30:
+            url = candidates[index]
+            index += 1
+            if url in seen:
+                continue
+            seen.add(url)
             try:
                 response = self._get(session, url)
                 if is_webvpn_login_response(response):
@@ -764,11 +939,19 @@ class LiteratureFetcher:
                 if status != 200:
                     continue
                 html = _response_html(response)
+                effective_url = str(getattr(response, "url", "") or url)
+                self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                 if is_valid_article_html(html):
-                    effective_url = str(getattr(response, "url", "") or url)
-                    self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
+                if identify_publisher(doi) == "rsc":
+                    for raw in re.findall(r"""href\s*=\s*["']([^"']*articlehtml[^"']*)["']""", html, re.I):
+                        link = urljoin(effective_url, unescape(raw))
+                        if re.match(r"^https?://pubs\.rsc\.org/", link, re.I):
+                            proxy_base = str(self.proxy_bases.get("rsc") or "").rstrip("/") + "/"
+                            link = re.sub(r"^https?://pubs\.rsc\.org/", proxy_base, link, count=1, flags=re.I)
+                        if link not in seen and link not in candidates:
+                            candidates.insert(index, link)
             except Exception:
                 continue
         return None, state, candidates
@@ -914,12 +1097,13 @@ class LiteratureFetcher:
         paper: PaperRecord | None = None,
         include_si: bool = True,
         require_pdf: bool = False,
+        allow_vpn_pdf: bool = False,
         oa_only: bool = False,
         max_vpn_downloads: int | None = None,
         cdp_html: bool = False,
         save_figures: bool = False,
     ) -> FetchResult:
-        """Acquire OA/PMC, rendered HTML, then only a quota-counted PDF when needed."""
+        """Acquire cache, OA/PMC, public HTML, then WebVPN HTML; PDF is opt-in."""
         clean_doi = normalize_doi(doi)
         if not clean_doi or "/" not in clean_doi:
             return FetchResult(
@@ -983,16 +1167,48 @@ class LiteratureFetcher:
         saved_figures_dir: str | None = None
         vpn_candidates: list[str] = []
         vpn_state = "ACCESS_FAILED"
+        vpn_pdf_allowed = bool(allow_vpn_pdf or require_pdf)
+
+        # Public publisher HTML is a free, headless Tier 1 route. It precedes WebVPN HTML.
+        if main_bytes is None and not require_pdf:
+            try:
+                article_html, public_state, public_candidates = self._fetch_public_article_html(
+                    clean_doi, paper,
+                )
+            except Exception:
+                article_html, public_state, public_candidates = None, "ACCESS_FAILED", []
+            vpn_state = public_state
+            if article_html is not None and is_valid_article_html(article_html):
+                html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
+                html_path.write_text(article_html, encoding="utf-8")
+                si_candidates = _as_urls(paper.si_urls) if paper is not None else []
+                si_candidates.extend(self._last_webvpn_si_urls)
+                si_paths, si_attempted = self._download_si_files(
+                    clean_doi, si_candidates, storage_dir, get_quota_ledger,
+                    include_vpn=include_si and vpn_pdf_allowed and not oa_only,
+                ) if include_si else ([], False)
+                si_status = (
+                    SIFetchStatus.OK if si_paths else
+                    SIFetchStatus.ACCESS_FAILED if si_attempted else SIFetchStatus.NOT_FOUND
+                )
+                return FetchResult(
+                    doi=clean_doi, main_status=MainFetchStatus.OK, si_status=si_status,
+                    si_paths=si_paths, main_xml_path=self.last_xml_path,
+                    main_html_path=str(html_path), method_used="Tier1_OA_HTML",
+                    error_reason=None,
+                )
+
         if main_bytes is None and not oa_only and not require_pdf:
             try:
-                article_html, html_state, html_candidates = self._webvpn_fetch_html(clean_doi)
+                article_html, html_state, html_candidates = self._webvpn_fetch_html(clean_doi, paper)
             except Exception:
                 article_html, html_state, html_candidates = None, "ACCESS_FAILED", []
             vpn_state = html_state
             method = "Tier2_WebVPN_HTML" if article_html is not None else ""
             if cdp_html or save_figures:
                 html_candidates = list(dict.fromkeys(
-                    html_candidates + self._build_publisher_html_candidates(clean_doi)
+                    html_candidates + self._build_public_html_candidates(clean_doi, paper)
+                    + self._build_publisher_html_candidates(clean_doi, paper)
                     + [f"https://doi.org/{clean_doi}"]
                 ))
                 html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
@@ -1035,7 +1251,7 @@ class LiteratureFetcher:
                 si_candidates.extend(self._last_webvpn_si_urls)
                 si_paths, si_attempted = self._download_si_files(
                     clean_doi, si_candidates, storage_dir, get_quota_ledger,
-                    include_vpn=include_si,
+                    include_vpn=include_si and vpn_pdf_allowed,
                 ) if include_si else ([], False)
                 si_status = (
                     SIFetchStatus.OK if si_paths else
@@ -1049,8 +1265,8 @@ class LiteratureFetcher:
                     error_reason=None,
                 )
 
-        if main_bytes is None and not oa_only:
-            # A quota slot is checked only for the PDF fallback, after free online HTML reading.
+        if main_bytes is None and not oa_only and vpn_pdf_allowed:
+            # This is the only main-text WebVPN PDF gate; the default path never enters it.
             try:
                 ledger = get_quota_ledger()
                 if ledger.remaining() <= 0:
@@ -1087,10 +1303,10 @@ class LiteratureFetcher:
                         error_reason="vpn_quota_ledger_unavailable",
                     )
 
-        if main_bytes is None and not oa_only and self.edge_cdp_fallback is not None:
+        if main_bytes is None and not oa_only and vpn_pdf_allowed and self.edge_cdp_fallback is not None:
             candidate_urls = list(dict.fromkeys(
                 oa_candidates + vpn_candidates + self._build_publisher_candidates(clean_doi)
-                + self._build_publisher_html_candidates(clean_doi)
+                + self._build_publisher_html_candidates(clean_doi, paper)
                 + [f"https://doi.org/{clean_doi}"]
             ))
             try:
@@ -1106,7 +1322,11 @@ class LiteratureFetcher:
                 if vpn_state == "AUTH_EXPIRED"
                 else MainFetchStatus.ACCESS_FAILED
             )
-            detail = "oa_only_no_verified_pdf" if oa_only else "no_verified_pdf_downloaded"
+            detail = (
+                "oa_only_html_unavailable" if oa_only else
+                "html_paywall_or_unsupported_route" if not vpn_pdf_allowed else
+                "no_verified_pdf_downloaded"
+            )
             if self.last_xml_path:
                 detail += f"; PMC XML saved separately at {self.last_xml_path}"
             return FetchResult(
@@ -1139,7 +1359,7 @@ class LiteratureFetcher:
                 continue
         si_paths, si_attempted = self._download_si_files(
             clean_doi, si_candidates, storage_dir, get_quota_ledger,
-            include_vpn=include_si and not oa_only,
+            include_vpn=include_si and vpn_pdf_allowed and not oa_only,
         ) if include_si else ([], False)
         si_status = (
             SIFetchStatus.OK if si_paths else

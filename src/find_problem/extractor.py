@@ -142,12 +142,23 @@ class _PublisherHTMLParser(HTMLParser):
             self._context_stack.append((tag, self.current_heading))
             self.current_heading = "Abstract"
         is_heading = tag in {"h1", "h2", "h3", "h4", "h5", "h6"}
+        is_named_heading = tag == "div" and any(
+            term in marker for term in (
+                "section-title", "sec-title", "nlm_sec_title",
+                "article-section__title", "heading",
+            )
+        )
+        is_named_paragraph = tag == "div" and any(
+            term in marker for term in (
+                "nlm_para", "paragraph", "body-paragraph", "article__para",
+            )
+        )
         is_caption_container = "caption" in marker
         if self._capture is None and (
             tag in {"title", "p", "li", "figcaption", "caption"}
-            or is_heading or is_caption_container
+            or is_heading or is_named_heading or is_named_paragraph or is_caption_container
         ):
-            kind = "heading" if is_heading else (
+            kind = "heading" if is_heading or is_named_heading else (
                 "title" if tag == "title" else
                 "caption" if tag in {"figcaption", "caption"} or is_caption_container else
                 "paragraph"
@@ -370,11 +381,61 @@ class LiteratureExtractor:
         figures: list[FigureTableRecord],
         limitations: list[StatedLimitation],
     ) -> str:
-        """Extract named full-text sections and captions from publisher HTML."""
+        """Extract all substantive publisher HTML sections, captions, and SI links."""
         html = path.read_text(encoding="utf-8", errors="replace")
         parser = _PublisherHTMLParser()
         parser.feed(html)
         parser.close()
+
+        # Some ScienceDirect responses embed their article body in JSON instead of
+        # exposing it in the first HTML response. Only inspect explicit full-text keys.
+        captured_chars = sum(
+            len(text) for kind, text, _heading in parser.blocks if kind == "paragraph"
+        )
+        if captured_chars < 1800:
+            script_payloads = re.findall(
+                r"<script\b[^>]*>(.*?)</script\s*>", html, flags=re.I | re.S,
+            )
+            wanted_keys = {
+                "articlebody", "article_body", "bodyhtml", "body_html",
+                "fulltext", "full_text", "contenthtml", "content_html",
+                "originaltext", "original_text",
+            }
+            embedded_fragments: list[str] = []
+
+            def collect_json_body(node: Any, key: str = "") -> None:
+                normalized_key = re.sub(r"[^a-z0-9_]", "", str(key).casefold())
+                if isinstance(node, str):
+                    if normalized_key in wanted_keys and len(node.strip()) >= 500:
+                        embedded_fragments.append(node.strip())
+                    return
+                if isinstance(node, dict):
+                    for child_key, child_value in node.items():
+                        collect_json_body(child_value, str(child_key))
+                elif isinstance(node, list):
+                    for child_value in node:
+                        collect_json_body(child_value, key)
+
+            for payload in script_payloads:
+                candidate = payload.strip()
+                if not candidate or not (candidate.startswith("{") or candidate.startswith("[")):
+                    continue
+                try:
+                    collect_json_body(json.loads(candidate))
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    continue
+
+            for fragment in embedded_fragments:
+                if re.search(r"<(?:p|div|section|article)\b", fragment, re.I):
+                    embedded_parser = _PublisherHTMLParser()
+                    embedded_parser.feed(fragment)
+                    embedded_parser.close()
+                    parser.blocks.extend(embedded_parser.blocks)
+                    for link in embedded_parser.si_links:
+                        if link not in parser.si_links:
+                            parser.si_links.append(link)
+                else:
+                    parser.blocks.append(("paragraph", fragment, "Unclassified"))
 
         title = next(
             (text for kind, text, _heading in parser.blocks
@@ -392,21 +453,19 @@ class LiteratureExtractor:
                 Provenance(doi, "Title", "NOT_REPORTED"),
             ))
 
-        allowed_sections = {
-            "Abstract", "Introduction", "Results", "Results and Discussion",
-            "Discussion", "Methods", "Conclusions", "Limitations/Outlook",
-        }
         section_chunks: dict[str, list[str]] = {}
         for kind, text, heading in parser.blocks:
-            if kind != "paragraph":
+            if kind != "paragraph" or not text:
                 continue
-            normalized_heading = self._heading(heading) or heading
+            raw_heading = _norm_space(heading or "Unclassified").strip()
+            normalized_heading = self._heading(raw_heading) or raw_heading or "Unclassified"
             normalized_heading = self._classify_heading(normalized_heading)
-            if normalized_heading in allowed_sections and text:
-                section_chunks.setdefault(normalized_heading, []).append(text)
+            section_chunks.setdefault(normalized_heading, []).append(text)
 
         for heading, chunks in section_chunks.items():
             text = "\n".join(f"[Main Text, HTML] {chunk}" for chunk in chunks).strip()
+            if not text:
+                continue
             sections.append(PaperSection(
                 heading, text, Provenance(doi, heading, "NOT_REPORTED"),
             ))
