@@ -276,3 +276,12 @@ def test_exact_eighty_percent_fulltext_readability_meets_the_floor():
     anti_scoop = next(item for item in card.dimensions if item.name == "Anti-Scoop Confidence")
     assert anti_scoop.capped_score == 5
     assert anti_scoop.cap_reason is None
+
+
+
+def test_publisher_aliases_are_normalized_without_a_doi():
+    registry = VenueRegistry()
+    assert registry.publisher_for("", "American Chemical Society") == "acs"
+    assert registry.publisher_for("", "Royal Society of Chemistry") == "rsc"
+    assert registry.publisher_for("", "Oxford University Press") == "oup"
+    assert registry.resolve_publishers(["American Chemical Society"])[0] == ["acs"]

@@ -118,7 +118,9 @@ class VenueRegistry:
         self.publisher_prefixes = {
             key: list(values) for key, values in DEFAULT_PUBLISHER_PREFIXES.items()
         }
-        self.publisher_aliases = dict(_DEFAULT_PUBLISHER_ALIASES)
+        self.publisher_aliases = {
+            _normalize_name(key): value for key, value in _DEFAULT_PUBLISHER_ALIASES.items()
+        }
 
         custom_publishers = raw.get("publishers", {})
         if isinstance(custom_publishers, Mapping):

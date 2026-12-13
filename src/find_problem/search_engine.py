@@ -716,8 +716,7 @@ class SearchEngine:
                     "Crossref:flagship-ISSN",
                     lambda: self._crossref(
                         query, year_from, year_to, max_results, True,
-                        issns=issns, publisher_prefixes=publisher_prefixes,
-                        selected_publishers=selected_publishers,
+                        issns=issns,
                     ),
                 )
 

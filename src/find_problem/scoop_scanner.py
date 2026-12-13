@@ -594,6 +594,12 @@ def resolve_blindspots(
             "fulltext_read" not in row and row.get("fulltext_status") == "OK"
         )
     )
+    audit["coverage_sufficient"] = bool(
+        int(audit.get("total_candidates_screened", 0)) >= 30
+        and len(audit.get("queries_executed", [])) >= 4
+        and (not competitors or audit["fulltext_read_count"] / len(competitors) >= 0.80)
+        and not remaining
+    )
     audit["cdp_html_resolved_dois"] = list(dict.fromkeys(
         [*audit.get("cdp_html_resolved_dois", []), *resolved_by_cdp]
     ))
