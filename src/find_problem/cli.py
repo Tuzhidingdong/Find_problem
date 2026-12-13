@@ -1193,14 +1193,14 @@ def _doctor(args: argparse.Namespace) -> int:
 DEFAULT_PUBLISHER_SAMPLES: dict[str, str] = {
     "acs": "10.1021/acscentsci.3c01173",
     "rsc": "10.1039/D4SC04519J",
-    "elsevier": "10.1016/j.heliyon.2024.e28605",
+    "elsevier": "10.1016/j.heliyon.2024.e25776",
     "wiley": "10.1002/ece3.11698",
     "nature": "10.1038/s41467-026-78161-0",
     "springer": "10.1007/s00216-026-06781-y",
     "science": "10.1126/sciadv.adx3420",
     "aip": "10.1063/5.0216374",
     "oup": "10.1093/nar/gkaf203",
-    "mdpi": "10.3390/ma19245314",
+    "mdpi": "10.3390/ma18235412",
 }
 PUBLISHER_DIAGNOSTIC_METHODS = {
     "Tier1_OA_HTML", "Tier2_WebVPN_HTML", "Tier2_Headless_HTML",
