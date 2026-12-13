@@ -542,13 +542,15 @@ def parse_publisher_html(
         return None
     root = builder.root
     publisher = identify_html_publisher(doi, root)
+    # Capture structured content before noise pruning removes script elements.
+    embedded_fragments = _embedded_json_fragments(root)
     container = _choose_container(root, publisher)
     _clean_tree(container)
 
     # Elsevier frequently places the full text in a script application/json payload.
     # The same controlled fallback is useful when another publisher ships a short shell.
     if publisher == "elsevier" or len(container.text()) < minimum_text_chars:
-        for fragment in _embedded_json_fragments(root):
+        for fragment in embedded_fragments:
             embedded = _TreeBuilder()
             try:
                 embedded.feed(fragment)
