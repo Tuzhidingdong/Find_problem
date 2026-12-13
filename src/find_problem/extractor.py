@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .schemas import (
-    ExtractedPaper, FigureTableRecord, PaperSection, Provenance, StatedLimitation,
+    ExtractedPaper, FigureTableRecord, PaperSection, Provenance,
+    QuantitativeClaim, StatedLimitation,
 )
 from .publisher_parsers import parse_publisher_html
 
@@ -50,6 +51,15 @@ CAPTION_RE = re.compile(
     re.I,
 )
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s<>\]]+", re.I)
+QUANTITATIVE_VALUE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<value>[+-]?\d+(?:\.\d+)?"
+    r"(?:\s*(?:±|\+/-)\s*\d+(?:\.\d+)?)?)\s*"
+    r"(?P<unit>%|°C|K|nm|µm|μm|mm|cm|mL|µL|μL|mg|g|kg|mol|mmol|"
+    r"MPa|GPa|kPa|Pa|V|mV|A|mA|eV|meV|s|min|h|d|wt%|at%|"
+    r"[A-Za-zµμÅ°]+(?:[·⋅/][A-Za-zµμÅ°0-9^-]+)*)"
+    r"(?![A-Za-z])",
+    re.I,
+)
 
 
 def _norm_space(text: str) -> str:
@@ -614,8 +624,32 @@ class LiteratureExtractor:
             doi_match = DOI_RE.search(title)
             if doi_match:
                 title = title[:doi_match.start()].strip()
+        quantitative_claims: list[QuantitativeClaim] = []
+        seen_quantities: set[tuple[str, str, str]] = set()
+        for section in sections:
+            if "[Main Text, HTML]" not in section.text:
+                continue
+            for line in section.text.splitlines():
+                clean_line = _norm_space(re.sub(r"^\[Main Text, HTML\]\s*", "", line))
+                for match in QUANTITATIVE_VALUE_RE.finditer(clean_line):
+                    raw_value = _norm_space(match.group("value"))
+                    unit = match.group("unit").strip()
+                    key = (section.title, raw_value, unit.casefold())
+                    if key in seen_quantities:
+                        continue
+                    seen_quantities.add(key)
+                    value: int | float | str = (
+                        float(raw_value)
+                        if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw_value)
+                        else raw_value
+                    )
+                    quantitative_claims.append(QuantitativeClaim(
+                        claim=clean_line, value=value, unit=unit,
+                        provenance=Provenance(doi, section.title, "NOT_REPORTED"),
+                    ))
         paper = ExtractedPaper(
             doi=clean_doi, sections=sections, figures_tables=figures,
+            quantitative_claims=quantitative_claims,
             stated_limitations=limitations,
         )
         if output_json is not None:
