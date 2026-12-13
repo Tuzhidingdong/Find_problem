@@ -12,6 +12,7 @@ evidence as supportive evidence.
 - **review_years=3**：优先筛选最近三年文献。
 - 精选 **2–3 篇**权威综述；必须逐篇阅读全文、提取原文未解问题，不以搜索摘要替代。
 - **max_attempts=3**：每条通过最新文献核验的 UNRESOLVED 问题最多尝试三条实质不同的假设。
+- **mode** 决定验证路线：theory 优先给出可复现计算、模型/参数敏感性与基准验证；experiment 给出样品、变量、对照、表征和可量化证伪阈值；hybrid 必须将计算预测与实验对照闭环对应。
 - **scoop-scan --limit-per-query 25 --top-k 10**。
 - 全程默认纯 HTTP 无头：先 OA/PMC，再使用 VpnSession 读取已配置 WebVPN Cookie 的全文 HTML。**严禁自动启动 Edge、弹出浏览器窗口、创建浏览器配置文件或要求用户处理浏览器弹窗。** 不得将 CDP/浏览器读取作为自动 fallback。
 - 最终输出固定为 **dossier** 格式，文件路径为 **reports/research_dossier.md**。
