@@ -287,6 +287,9 @@ class ScoopAuditSummary:
     nearest_competitors: list[dict[str, Any]] = field(default_factory=list)
     blind_spot_dois: list[str] = field(default_factory=list)
     coverage_sufficient: bool = False
+    triaged_non_competing: list[dict[str, Any]] = field(default_factory=list)
+    target_system: str = ""
+    mechanism: str = ""
 
     def __post_init__(self) -> None:
         _require_non_empty_text(self.hypothesis_id, "ScoopAuditSummary.hypothesis_id")
@@ -308,6 +311,30 @@ class ScoopAuditSummary:
             raise TypeError("ScoopAuditSummary.blind_spot_dois must contain non-empty DOI strings")
         if not isinstance(self.coverage_sufficient, bool):
             raise TypeError("ScoopAuditSummary.coverage_sufficient must be a boolean")
+        if not isinstance(self.triaged_non_competing, list) or not all(
+            isinstance(item, dict) for item in self.triaged_non_competing
+        ):
+            raise TypeError("ScoopAuditSummary.triaged_non_competing must be a list of objects")
+        for item in self.triaged_non_competing:
+            if not {"doi", "year", "category", "reason"} <= set(item):
+                raise ValueError(
+                    "each triaged_non_competing item requires doi, year, category, and reason"
+                )
+            if not isinstance(item["doi"], str) or not item["doi"].strip():
+                raise ValueError("triaged_non_competing.doi must be a non-empty string")
+            if item["year"] is not None and (
+                isinstance(item["year"], bool) or not isinstance(item["year"], int)
+            ):
+                raise ValueError("triaged_non_competing.year must be an integer or null")
+            if item["category"] not in {"off_domain", "background_theory"}:
+                raise ValueError(
+                    "triaged_non_competing.category must be off_domain or background_theory"
+                )
+            if not isinstance(item["reason"], str) or not item["reason"].strip():
+                raise ValueError("triaged_non_competing.reason must be non-empty")
+        for name in ("target_system", "mechanism"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"ScoopAuditSummary.{name} must be a string")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -322,6 +349,9 @@ class ScoopAuditSummary:
             nearest_competitors=list(data.get("nearest_competitors", [])),
             blind_spot_dois=list(data.get("blind_spot_dois", [])),
             coverage_sufficient=bool(data.get("coverage_sufficient", False)),
+            triaged_non_competing=list(data.get("triaged_non_competing", [])),
+            target_system=str(data.get("target_system", "")),
+            mechanism=str(data.get("mechanism", "")),
         )
 
 

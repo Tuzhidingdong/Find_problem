@@ -83,13 +83,26 @@ _SOCIAL_SCIENCE_CONTEXT_RE = re.compile(
     re.I,
 )
 _OUT_OF_DOMAIN_SUBJECT_RE = re.compile(
-    r"\b(?:health sciences?|medicine|social sciences?|economics?|law|nursing|dentistry)\b",
+    r"\b(?:health sciences?|medicine|social sciences?|economics?|law|nursing|dentistry|"
+    r"mathematics?|applied mathematics|maths|statistics?|statistical|psychology|psychological|"
+    r"behavioral|behavioural|food(?: science| engineering)?|agriculture|agricultural|"
+    r"jmcms|mechanics of continua|humanities|education|business|management|azerbaijan)\b",
     re.I,
 )
 _OUT_OF_DOMAIN_JOURNAL_RE = re.compile(
     r"\b(?:surgery|surgical|cardiology|cardiovascular|cardiac|heart|clinical|"
     r"medical|medicine|hospital|economics?|finance|financial|law|legal|"
-    r"social sciences?|nursing|dentistry|jmcms)\b",
+    r"social sciences?|nursing|dentistry|jmcms|mathematics?|applied mathematics|maths|"
+    r"statistics?|psychology|behavioral|behavioural|food(?: science| engineering)?|"
+    r"agriculture|mechanics of continua|humanities|education|business|management|azerbaijan)\b",
+    re.I,
+)
+_PURE_MATH_ANCHORS = {
+    "spectral", "density", "operator", "matrix", "theorem", "convergence", "bound",
+}
+_PHYSICAL_CHEMISTRY_TERM_RE = re.compile(
+    r"^(?:electron\w*|electrode\w*|dft|aimd|pms|cataly\w*|solvent\w*|"
+    r"proton\w*|spin\w*|peroxymonosulfate)$",
     re.I,
 )
 
@@ -120,15 +133,24 @@ def _has_misaligned_subject_or_journal(record: PaperRecord) -> bool:
 
 
 def _strong_anchor_overlap(anchors: set[str], candidate_terms: set[str]) -> set[str]:
-    """Match exact specialist anchors and close inflections such as catalysis/catalytic."""
-    overlap = anchors & candidate_terms
-    for anchor in anchors:
+    """Match specialist anchors; mathematical vocabulary needs a shared chemistry anchor."""
+    def matches(anchor: str) -> set[str]:
+        found = {anchor} & candidate_terms
         if len(anchor) >= 6:
             stem = anchor[:6]
-            overlap.update(
-                term for term in candidate_terms
-                if len(term) >= 6 and term.startswith(stem)
-            )
+            found.update(term for term in candidate_terms
+                         if len(term) >= 6 and term.startswith(stem))
+        return found
+
+    physical_anchors = {
+        anchor for anchor in anchors if _PHYSICAL_CHEMISTRY_TERM_RE.fullmatch(anchor)
+    }
+    has_shared_physical_chemistry = any(matches(anchor) for anchor in physical_anchors)
+    overlap: set[str] = set()
+    for anchor in anchors:
+        if anchor in _PURE_MATH_ANCHORS and not has_shared_physical_chemistry:
+            continue
+        overlap.update(matches(anchor))
     return overlap
 
 
@@ -238,8 +260,15 @@ def rank_nearest_competitors(
         ][:6]
         ranked.append({
             "doi": record.doi, "title": record.title,
+            "abstract": record.abstract if record.abstract != NOT_REPORTED else "",
+            "journal": record.journal if record.journal != NOT_REPORTED else "",
+            "subject_areas": (
+                list(record.subject_areas) if isinstance(record.subject_areas, (list, tuple, set))
+                else record.subject_areas if record.subject_areas != NOT_REPORTED else []
+            ),
             "year": record.year if record.year != NOT_REPORTED else None,
             "source": record.source, "is_preprint": bool(record.is_preprint),
+            "target_system": target_system, "mechanism": mechanism,
             "fulltext_status": "NOT_ATTEMPTED",
             "overlap_summary": (
                 f"weighted_overlap={score:.3f}; strong_anchor_terms={','.join(sorted(strong_overlap))}; "
@@ -272,17 +301,23 @@ def _read_fulltext(record: PaperRecord, paths: dict[str, str | None]) -> str:
     return " ".join(section.text for section in extracted.sections)
 
 
-def _retrieve_competitor_fulltext(record: PaperRecord, fetcher: Any, output_dir: Path) -> tuple[str, str]:
-    """Try public full text only; never consume the shared authenticated VPN quota."""
+def _retrieve_competitor_fulltext(
+    record: PaperRecord, fetcher: Any, output_dir: Path, *, cdp_html: bool = False,
+) -> tuple[str, str]:
+    """Try public full text, optionally using Edge CDP HTML without a VPN PDF quota slot."""
     from .fetcher import is_valid_pdf
 
     output_dir.mkdir(parents=True, exist_ok=True)
     doi = normalize_doi(record.doi)
     paths: dict[str, str | None] = {"pdf": None, "xml": None, "html": None}
     if doi:
-        result = fetcher.fetch(
-            doi, output_dir, paper=record, include_si=False, require_pdf=False, oa_only=True,
-        )
+        fetch_options: dict[str, Any] = {
+            "paper": record, "include_si": False, "require_pdf": False,
+            "oa_only": not cdp_html,
+        }
+        if cdp_html:
+            fetch_options.update({"cdp_html": True, "max_vpn_downloads": 0})
+        result = fetcher.fetch(doi, output_dir, **fetch_options)
         status = str(getattr(result.main_status, "value", result.main_status)).upper()
         paths["pdf"] = getattr(result, "main_pdf_path", None)
         paths["xml"] = getattr(result, "main_xml_path", None)
@@ -318,7 +353,7 @@ def run_scoop_scan(
     *, hypothesis_id: str, claim: str, mechanism: str, target_system: str, as_of_year: int,
     limit_per_query: int = 25, top_k: int = 10, field_context: str = "",
     search_engine: Any | None = None, fulltext_fetcher: Any | None = None,
-    output_dir: str | Path = "runs/scoop_fulltext",
+    output_dir: str | Path = "runs/scoop_fulltext", cdp_html: bool = False,
 ) -> ScoopAuditSummary:
     """Run broad metadata recall, Top-K ranking, and full-text retrieval/comparison."""
     if limit_per_query < 1 or top_k < 1:
@@ -357,7 +392,9 @@ def run_scoop_scan(
             status, full_text = "NOT_ATTEMPTED", ""
         else:
             stem = re.sub(r"[^A-Za-z0-9_-]+", "_", str(competitor["doi"] or record.title))[:80]
-            status, full_text = _retrieve_competitor_fulltext(record, fulltext_fetcher, out_dir / stem)
+            status, full_text = _retrieve_competitor_fulltext(
+                record, fulltext_fetcher, out_dir / stem, cdp_html=cdp_html,
+            )
         competitor["fulltext_status"] = status
         if status == "OK" and full_text:
             terms = set(_tokens(full_text))
@@ -385,4 +422,159 @@ def run_scoop_scan(
         total_candidates_screened=len(candidates), preprint_candidates_screened=preprint_count,
         nearest_competitors=competitors, blind_spot_dois=list(dict.fromkeys(blind_spots)),
         coverage_sufficient=len(candidates) >= 30 and len(queries) >= 4,
+        target_system=target_system, mechanism=mechanism,
     )
+
+
+def _triage_is_safe(
+    competitor: dict[str, Any], *, category: str, target_system: str,
+    mechanism: str, as_of_year: int,
+) -> bool:
+    """Fail closed when metadata suggests the target system or a recent direct competitor."""
+    title_abstract = " ".join(
+        str(competitor.get(key) or "") for key in ("title", "abstract")
+    )
+    candidate_terms = set(_tokens(title_abstract))
+    target_terms = set(_core_terms(target_system))
+    system_overlap = target_terms & candidate_terms
+    same_system = bool(
+        target_system and normalize_title(target_system) in normalize_title(title_abstract)
+    ) or len(system_overlap) >= (2 if len(target_terms) > 1 else 1)
+    mechanism_overlap = set(_core_terms(mechanism)) & candidate_terms
+    try:
+        raw_year = competitor.get("year")
+        year = int(raw_year) if raw_year is not None and not isinstance(raw_year, bool) else None
+    except (TypeError, ValueError):
+        year = None
+
+    if competitor.get("same_system") is True or competitor.get("direct_competitor") is True:
+        return False
+    if same_system:
+        return False
+    if year is not None and year >= as_of_year - 4 and mechanism_overlap:
+        return False
+
+    if category == "off_domain":
+        record = PaperRecord(
+            doi=str(competitor.get("doi") or ""),
+            journal=str(competitor.get("journal") or NOT_REPORTED),
+            subject_areas=competitor.get("subject_areas") or NOT_REPORTED,
+        )
+        return _has_misaligned_subject_or_journal(record)
+
+    if category == "background_theory":
+        if year is None or year > as_of_year - 5:
+            return False
+        background_cues = re.compile(
+            r"(?<![a-z])(?:theory|theoretical|method|methodology|framework|formalism|"
+            r"mathematical|operator|matrix|spectral|density|theorem|algorithm|"
+            r"convergence|numerical scheme)(?![a-z])",
+            re.I,
+        )
+        return bool(background_cues.search(title_abstract))
+    return False
+
+
+def resolve_blindspots(
+    audit: dict[str, Any], *, fulltext_fetcher: Any | None = None,
+    cdp_html: bool = False, triage_records: list[dict[str, Any]] | None = None,
+    output_dir: str | Path = "runs/blindspot_resolution", as_of_year: int,
+) -> dict[str, Any]:
+    """Resolve Top-K blind spots by verified CDP extraction or auditable non-competitor triage.
+
+    Human triage never overrides same-system evidence, and recent mechanism-matched
+    competitors remain blind spots until their full text has actually been extracted.
+    """
+    if not isinstance(audit, dict):
+        raise TypeError("scoop audit must be a JSON object")
+    if isinstance(as_of_year, bool) or not isinstance(as_of_year, int):
+        raise TypeError("as_of_year must be an integer")
+    blind_spots = audit.get("blind_spot_dois")
+    if not isinstance(blind_spots, list) or not all(
+        isinstance(doi, str) and doi.strip() for doi in blind_spots
+    ):
+        raise ValueError("scoop audit blind_spot_dois must be a list of DOI strings")
+    competitors = audit.get("nearest_competitors", [])
+    if not isinstance(competitors, list) or not all(isinstance(row, dict) for row in competitors):
+        raise ValueError("scoop audit nearest_competitors must be a list of objects")
+
+    competitor_by_doi = {
+        normalize_doi(str(row.get("doi") or "")): row
+        for row in competitors if normalize_doi(str(row.get("doi") or ""))
+    }
+    remaining = list(dict.fromkeys(normalize_doi(doi) for doi in blind_spots if normalize_doi(doi)))
+    resolved_by_cdp: list[str] = []
+    out_dir = Path(output_dir).expanduser()
+    if cdp_html:
+        if fulltext_fetcher is None:
+            raise ValueError("CDP HTML resolution requires a full-text fetcher")
+        for doi in list(remaining):
+            competitor = competitor_by_doi.get(doi)
+            if competitor is None:
+                continue
+            record = PaperRecord(
+                doi=doi,
+                title=str(competitor.get("title") or NOT_REPORTED),
+                abstract=str(competitor.get("abstract") or NOT_REPORTED),
+                journal=str(competitor.get("journal") or NOT_REPORTED),
+                subject_areas=competitor.get("subject_areas") or NOT_REPORTED,
+                year=competitor.get("year") if competitor.get("year") is not None else NOT_REPORTED,
+                source=str(competitor.get("source") or NOT_REPORTED),
+                urls=competitor.get("urls") or NOT_REPORTED,
+                open_access_pdf=str(competitor.get("open_access_pdf") or NOT_REPORTED),
+            )
+            status, full_text = _retrieve_competitor_fulltext(
+                record, fulltext_fetcher, out_dir / re.sub(r"[^A-Za-z0-9_-]+", "_", doi)[:80],
+                cdp_html=True,
+            )
+            competitor["fulltext_status"] = status
+            if status == "OK" and full_text.strip():
+                remaining.remove(doi)
+                resolved_by_cdp.append(doi)
+
+    existing_triaged = audit.get("triaged_non_competing", [])
+    if not isinstance(existing_triaged, list) or not all(isinstance(row, dict) for row in existing_triaged):
+        raise ValueError("triaged_non_competing must be a list of objects")
+    triaged_dois = {
+        normalize_doi(str(row.get("doi") or "")) for row in existing_triaged
+        if normalize_doi(str(row.get("doi") or ""))
+    }
+    target_system = str(audit.get("target_system") or "")
+    mechanism = str(audit.get("mechanism") or "")
+    moved: list[dict[str, Any]] = []
+    for item in triage_records or []:
+        if not isinstance(item, dict):
+            raise ValueError("each triage record must be a JSON object")
+        doi = normalize_doi(str(item.get("doi") or ""))
+        category = str(item.get("category") or "").strip()
+        reason = str(item.get("reason") or "").strip()
+        if not doi or category not in {"off_domain", "background_theory"} or not reason:
+            raise ValueError(
+                "each triage record requires doi, category=off_domain|background_theory, and non-empty reason"
+            )
+        if doi not in remaining or doi in triaged_dois:
+            continue
+        competitor = competitor_by_doi.get(doi)
+        if competitor is None or not _triage_is_safe(
+            competitor, category=category, target_system=target_system,
+            mechanism=mechanism, as_of_year=as_of_year,
+        ):
+            continue
+        raw_year = competitor.get("year")
+        try:
+            year = int(raw_year) if raw_year is not None else None
+        except (TypeError, ValueError):
+            year = None
+        row = {"doi": doi, "year": year, "category": category, "reason": reason}
+        existing_triaged.append(row)
+        triaged_dois.add(doi)
+        remaining.remove(doi)
+        moved.append(row)
+
+    audit["blind_spot_dois"] = remaining
+    audit["triaged_non_competing"] = existing_triaged
+    audit["cdp_html_resolved_dois"] = list(dict.fromkeys(
+        [*audit.get("cdp_html_resolved_dois", []), *resolved_by_cdp]
+    ))
+    audit["triage_added_count"] = len(moved)
+    return audit

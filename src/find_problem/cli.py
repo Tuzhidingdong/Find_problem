@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CommandHandler = Callable[[argparse.Namespace], int]
-COMMAND_NAMES = ("search", "scoop-scan", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
+COMMAND_NAMES = ("search", "scoop-scan", "resolve-blindspots", "fetch", "extract", "audit", "doctor", "mine-reviews", "verify-gaps", "loop", "report")
 
 
 def _load_config(path: str | None) -> dict[str, Any]:
@@ -707,6 +707,7 @@ def _scoop_scan(args: argparse.Namespace) -> int:
             field_context=state.open_problem.field_context,
             search_engine=search_engine, fulltext_fetcher=fulltext_fetcher,
             output_dir=output.parent / f"{output.stem}_fulltext",
+            cdp_html=bool(getattr(args, "cdp_html", False)),
         )
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(summary.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -723,6 +724,66 @@ def _scoop_scan(args: argparse.Namespace) -> int:
         return 0 if len(summary.queries_executed) >= 4 else 1
     except Exception as exc:
         print(f"scoop-scan: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _triage_records(payload: Any) -> list[dict[str, Any]]:
+    """Read a triage array or a JSON wrapper containing triage records."""
+    rows = _json_rows(payload, "triage", "items", "records", "triaged_non_competing")
+    if isinstance(payload, dict) and "doi" in payload:
+        rows = [payload]
+    if not isinstance(payload, list) and not rows:
+        raise ValueError("triage JSON must be a list or contain triage/items/records entries")
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("triage JSON entries must be objects")
+    for row in rows:
+        if (
+            not str(row.get("doi") or "").strip()
+            or row.get("category") not in {"off_domain", "background_theory"}
+            or not str(row.get("reason") or "").strip()
+        ):
+            raise ValueError(
+                "each triage entry requires doi, category=off_domain|background_theory, and non-empty reason"
+            )
+    return rows
+
+
+def _resolve_blindspots(args: argparse.Namespace) -> int:
+    """Resolve only verified full-text reads or conservatively approved manual triage."""
+    try:
+        from find_problem.scoop_scanner import resolve_blindspots
+
+        audit = _read_json_file(args.scoop_audit)
+        if not isinstance(audit, dict):
+            raise ValueError("--scoop-audit must contain a JSON object")
+        triage_records = _triage_records(_read_json_file(args.triage)) if args.triage else None
+        fetcher = None
+        if bool(getattr(args, "cdp_html", False)):
+            from find_problem.fetcher import LiteratureFetcher
+
+            config = _load_config("config/sources.yaml")
+            vpn_config = dict(config.get("vpn") or {})
+            vpn_config["daily_limit"] = 0
+            config["vpn"] = vpn_config
+            fetcher = LiteratureFetcher(config=config)
+        output_dir = Path(args.output_dir).expanduser()
+        resolved = resolve_blindspots(
+            audit, fulltext_fetcher=fetcher,
+            cdp_html=bool(getattr(args, "cdp_html", False)),
+            triage_records=triage_records, output_dir=output_dir,
+            as_of_year=datetime.now(timezone.utc).year,
+        )
+        output_path = Path(args.output).expanduser()
+        _write_json(output_path, resolved)
+        print(json.dumps({
+            "output_file": str(output_path),
+            "cdp_html_resolved_dois": resolved.get("cdp_html_resolved_dois", []),
+            "triaged_non_competing": resolved.get("triaged_non_competing", []),
+            "blind_spot_dois": resolved.get("blind_spot_dois", []),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    except Exception as exc:
+        print(f"resolve-blindspots: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 
@@ -1066,6 +1127,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     defaults: dict[str, CommandHandler] = {
         "search": _search,
         "scoop-scan": _scoop_scan,
+        "resolve-blindspots": _resolve_blindspots,
         "fetch": _fetch,
         "extract": _extract,
         "audit": _audit,
@@ -1169,7 +1231,22 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     scoop.add_argument("--top-k", type=int, default=10)
     scoop.add_argument("--output", help="output scoop_audit.json path")
     scoop.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
+    scoop.add_argument(
+        "--cdp-html", action="store_true",
+        help="try zero-PDF-quota Edge CDP rendered HTML retrieval for Top-K competitors",
+    )
     scoop.set_defaults(handler=defaults["scoop-scan"])
+
+    resolve = subparsers.add_parser(
+        "resolve-blindspots", help="resolve existing Top-K blind spots by CDP HTML or audited triage"
+    )
+    resolve.add_argument("--scoop-audit", required=True, help="existing scoop_audit.json")
+    resolve.add_argument("--output", required=True, help="write the updated audit JSON here")
+    resolve.add_argument("--cdp-html", action="store_true",
+                         help="try Edge CDP rendered HTML without consuming WebVPN PDF quota")
+    resolve.add_argument("--triage", help="JSON list of {doi, category, reason} exclusion decisions")
+    resolve.add_argument("--output-dir", default="runs/blindspot_resolution")
+    resolve.set_defaults(handler=defaults["resolve-blindspots"])
 
     loop = subparsers.add_parser("loop", help="initialize and submit autonomous hypothesis iterations")
     loop_actions = loop.add_subparsers(dest="loop_action", required=True)

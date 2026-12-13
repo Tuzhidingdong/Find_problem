@@ -379,6 +379,19 @@ def render_research_dossier(states: list[HypothesisLoopState]) -> str:
                 )
         else:
             lines.append("- 无已记录盲区；仍以本次 Top-K 和检索覆盖范围为边界。")
+        triaged = scoop.get("triaged_non_competing", [])
+        triaged = [item for item in triaged if isinstance(item, Mapping)] if isinstance(triaged, list) else []
+        lines.append(
+            f"- **经标题+摘要审计排除的非直接竞品/早期背景方法论文：** {len(triaged)} 项。"
+        )
+        if triaged:
+            for item in triaged:
+                lines.append(
+                    f"  - {_cell(item.get('doi'))} [{_cell(item.get('category'))}; "
+                    f"年份：{_cell(item.get('year'))}] — 排除理由：{_cell(item.get('reason'))}"
+                )
+        else:
+            lines.append("  - 无人工排除记录。")
         lines.extend([
             "",
             "## 七、完整文献溯源表（仅列门禁验证通过的来源坐标）",
