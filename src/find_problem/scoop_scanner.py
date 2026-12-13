@@ -52,6 +52,15 @@ _CORE_GENERIC_TERMS = {
     "investigation", "investigations", "mediated", "mediation", "approach",
     "approaches", "response", "responses", "performance", "property", "properties",
     "process", "processes", "behavior", "behaviour", "using", "based", "related",
+    # Cross-disciplinary vocabulary is useful for recall, but not as a strong domain anchor.
+    "water", "energy", "ratio", "low", "high", "different", "state", "rate",
+    "control", "transfer", "change", "shift", "order", "value", "level", "factor",
+    "scale", "time", "single", "double", "dual", "local", "global", "free",
+    "surface", "active", "pathway", "pathways", "branch", "window", "limit",
+    "spin", "coupling",
+    # Broad discipline labels do not establish a specific target system.
+    "science", "sciences", "chemistry", "chemical", "material", "materials",
+    "physics", "physical", "engineering", "field",
 }
 
 
@@ -60,6 +69,79 @@ def _core_terms(value: Any) -> list[str]:
     return list(dict.fromkeys(
         token for token in _tokens(value) if token not in _CORE_GENERIC_TERMS
     ))
+
+
+_BIOMEDICAL_CONTEXT_RE = re.compile(
+    r"\b(?:biomed(?:ical)?|biological|biology|health sciences?|public health|biochemistry|immunology|virology|genetics|microbiology|medicine|medical|clinical|patient|"
+    r"disease|surgery|surgical|cardiology|cardiovascular|cardiac|heart|cancer|"
+    r"tumou?r|oncology|nursing|dentistry|pharmacology|therapeutic|diagnostic)\b",
+    re.I,
+)
+_SOCIAL_SCIENCE_CONTEXT_RE = re.compile(
+    r"\b(?:social sciences?|economics?|economic|finance|financial|law|legal|"
+    r"sociology|political science|public policy|management|business studies)\b",
+    re.I,
+)
+_OUT_OF_DOMAIN_SUBJECT_RE = re.compile(
+    r"\b(?:health sciences?|medicine|social sciences?|economics?|law|nursing|dentistry)\b",
+    re.I,
+)
+_OUT_OF_DOMAIN_JOURNAL_RE = re.compile(
+    r"\b(?:surgery|surgical|cardiology|cardiovascular|cardiac|heart|clinical|"
+    r"medical|medicine|hospital|economics?|finance|financial|law|legal|"
+    r"social sciences?|nursing|dentistry|jmcms)\b",
+    re.I,
+)
+
+
+def _is_biomedical_context(field_context: str, target_system: str, claim: str) -> bool:
+    """Return True only when the requested topic is clearly biomedical or clinical."""
+    combined = " ".join(str(value or "") for value in (field_context, target_system, claim))
+    return bool(_BIOMEDICAL_CONTEXT_RE.search(combined))
+
+
+def _is_social_science_context(field_context: str, target_system: str, claim: str) -> bool:
+    """Identify social-science targets so their own journals/subjects are not misfiltered."""
+    combined = " ".join(str(value or "") for value in (field_context, target_system, claim))
+    return bool(_SOCIAL_SCIENCE_CONTEXT_RE.search(combined))
+
+
+def _has_misaligned_subject_or_journal(record: PaperRecord) -> bool:
+    areas = record.subject_areas
+    if isinstance(areas, (list, tuple, set)):
+        subject_text = " ".join(str(value) for value in areas)
+    else:
+        subject_text = str(areas or "")
+    journal_text = str(record.journal or "")
+    return bool(
+        _OUT_OF_DOMAIN_SUBJECT_RE.search(subject_text)
+        or _OUT_OF_DOMAIN_JOURNAL_RE.search(journal_text)
+    )
+
+
+def _strong_anchor_overlap(anchors: set[str], candidate_terms: set[str]) -> set[str]:
+    """Match exact specialist anchors and close inflections such as catalysis/catalytic."""
+    overlap = anchors & candidate_terms
+    for anchor in anchors:
+        if len(anchor) >= 6:
+            stem = anchor[:6]
+            overlap.update(
+                term for term in candidate_terms
+                if len(term) >= 6 and term.startswith(stem)
+            )
+    return overlap
+
+
+def _weighted_preprint_terms(claim: str, mechanism: str, target_system: str,
+                             field_context: str = "") -> list[str]:
+    """Prioritize specialist terms from mechanism/system before generic claim language."""
+    weighted: Counter[str] = Counter()
+    for value, weight in (
+        (mechanism, 4), (target_system, 3), (field_context, 2), (claim, 1),
+    ):
+        for term in _core_terms(value):
+            weighted[term] += weight
+    return [term for term, _ in weighted.most_common(5)]
 
 
 def _record_key(record: PaperRecord) -> str:
@@ -97,12 +179,14 @@ def build_hypothesis_scoop_queries(
     mechanism_terms = " ".join(dict.fromkeys(_tokens(mechanism))) or mechanism
     claim_terms = " ".join(_tokens(claim)[:8]) or claim
     target_terms = " ".join(_tokens(target_system)[:6]) or target_system
+    preprint_terms = _weighted_preprint_terms(claim, mechanism, target_system)
+    preprint_core = " ".join(f'"{term}"' for term in preprint_terms)
     queries = [
         f'"{mechanism}" "{target_system}"',
         f'({synonym_clause}) ("{target_system}" OR {target_terms})',
         f'({synonym_clause}) ({claim_terms}) "{target_system}"',
-        f'({synonym_clause}) ({target_terms}) ({recent_from} OR {as_of_year}) '
-        f'(preprint OR arXiv OR ChemRxiv OR bioRxiv OR "Research Square")',
+        f'({preprint_core}) ({recent_from} OR {as_of_year}) '
+        f'(preprint OR arXiv OR ChemRxiv OR "Research Square")',
         f'({mechanism_terms}) "{target_system}" (operando OR "in situ" OR spectroscopy OR kinetics OR '
         f'control OR characterization OR precedent)',
         f'("{claim}" OR {claim_terms}) "{target_system}" prior art',
@@ -112,30 +196,39 @@ def build_hypothesis_scoop_queries(
 
 def rank_nearest_competitors(
     claim: str, mechanism: str, records: list[PaperRecord], *,
-    target_system: str = "", top_k: int = 10,
+    target_system: str = "", field_context: str = "", top_k: int = 10,
 ) -> list[dict[str, Any]]:
-    """Deduplicate and rank title/abstract overlap after enforcing target-domain relevance."""
+    """Rank only candidates with a specific target-domain anchor and aligned venue/subjects."""
     if top_k < 1:
         raise ValueError("top_k must be >= 1")
-    claim_terms = set(_tokens(claim))
+    claim_terms = set(_core_terms(claim))
     mechanism_terms = set(_core_terms(mechanism))
     target_terms = set(_core_terms(target_system))
+    field_terms = set(_core_terms(field_context))
+    strong_anchors = mechanism_terms | target_terms | field_terms
+    protected_context = (
+        _is_biomedical_context(field_context, target_system, claim)
+        or _is_social_science_context(field_context, target_system, claim)
+    )
     ranked: list[dict[str, Any]] = []
     seen: set[str] = set()
     for record in _unique_records(records):
         if not isinstance(record, PaperRecord) or record.title == NOT_REPORTED:
             continue
+        if not protected_context and _has_misaligned_subject_or_journal(record):
+            continue
         key = _record_key(record)
         text = f"{record.title} {record.abstract if record.abstract != NOT_REPORTED else ''}"
         candidate_terms = set(_tokens(text))
-        target_overlap = target_terms & candidate_terms
-        mechanism_overlap = sorted(mechanism_terms & candidate_terms)
-        if target_terms and not target_overlap and len(mechanism_overlap) < 2:
+        strong_overlap = _strong_anchor_overlap(strong_anchors, candidate_terms)
+        # Generic overlap (water/energy/ratio/transfer/etc.) is never sufficient for Top-K.
+        if not strong_overlap:
             continue
+        mechanism_overlap = sorted(mechanism_terms & candidate_terms)
+        claim_overlap = sorted((claim_terms - mechanism_terms) & candidate_terms)
         if key in seen:
             continue
         seen.add(key)
-        claim_overlap = sorted((claim_terms - mechanism_terms) & candidate_terms)
         weighted = 3.0 * len(mechanism_overlap) + len(claim_overlap)
         denominator = max(1.0, 3.0 * len(mechanism_terms) + len(claim_terms - mechanism_terms))
         score = weighted / denominator
@@ -149,7 +242,8 @@ def rank_nearest_competitors(
             "source": record.source, "is_preprint": bool(record.is_preprint),
             "fulltext_status": "NOT_ATTEMPTED",
             "overlap_summary": (
-                f"weighted_overlap={score:.3f}; mechanism_terms={','.join(mechanism_overlap) or 'none'}; "
+                f"weighted_overlap={score:.3f}; strong_anchor_terms={','.join(sorted(strong_overlap))}; "
+                f"mechanism_terms={','.join(mechanism_overlap) or 'none'}; "
                 f"claim_terms={','.join(claim_overlap) or 'none'}"
             ),
             "key_difference": (
@@ -222,8 +316,9 @@ def _retrieve_competitor_fulltext(record: PaperRecord, fetcher: Any, output_dir:
 
 def run_scoop_scan(
     *, hypothesis_id: str, claim: str, mechanism: str, target_system: str, as_of_year: int,
-    limit_per_query: int = 25, top_k: int = 10, search_engine: Any | None = None,
-    fulltext_fetcher: Any | None = None, output_dir: str | Path = "runs/scoop_fulltext",
+    limit_per_query: int = 25, top_k: int = 10, field_context: str = "",
+    search_engine: Any | None = None, fulltext_fetcher: Any | None = None,
+    output_dir: str | Path = "runs/scoop_fulltext",
 ) -> ScoopAuditSummary:
     """Run broad metadata recall, Top-K ranking, and full-text retrieval/comparison."""
     if limit_per_query < 1 or top_k < 1:
@@ -234,16 +329,21 @@ def run_scoop_scan(
     engine = search_engine or SearchEngine()
     all_records: list[PaperRecord] = []
     slug = re.sub(r"[^A-Za-z0-9_-]+", "-", hypothesis_id).strip("-")[:48] or "hypothesis"
+    exclude_biomedical_providers = not _is_biomedical_context(
+        field_context, target_system, claim,
+    )
     for index, query in enumerate(queries, start=1):
         found = engine.search(
             query, max_results=limit_per_query, run_id=f"scoop-{slug}-{index:02d}",
             include_preprints=True,
+            exclude_biomedical_providers=exclude_biomedical_providers,
         )
         if found:
             all_records.extend(found)
     candidates = _unique_records(all_records)
     competitors = rank_nearest_competitors(
-        claim, mechanism, candidates, target_system=target_system, top_k=top_k,
+        claim, mechanism, candidates, target_system=target_system,
+        field_context=field_context, top_k=top_k,
     )
     record_by_key = {_record_key(record): record for record in candidates}
     out_dir = Path(output_dir).expanduser()

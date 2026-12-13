@@ -704,6 +704,7 @@ def _scoop_scan(args: argparse.Namespace) -> int:
             hypothesis_id=args.hypothesis_id, claim=args.claim, mechanism=args.mechanism,
             target_system=args.target_system, as_of_year=datetime.now(timezone.utc).year,
             limit_per_query=args.limit_per_query, top_k=args.top_k,
+            field_context=state.open_problem.field_context,
             search_engine=search_engine, fulltext_fetcher=fulltext_fetcher,
             output_dir=output.parent / f"{output.stem}_fulltext",
         )

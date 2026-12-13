@@ -77,7 +77,9 @@ def test_query_builder_covers_four_distinct_scoop_families():
     assert any("electron transfer" in query for query in queries)
     assert any("arXiv" in query or "preprint" in query for query in queries)
     assert any("operando" in query or "characterization" in query for query in queries)
-    assert all("copper oxide interface" in query for query in queries)
+    assert any("copper oxide interface" in query for query in queries)
+    preprint_query = next(query for query in queries if "Research Square" in query)
+    assert "copper oxide interface" not in preprint_query
     assert all("adjacent field" not in query and "analogous system" not in query for query in queries)
 
 
@@ -164,7 +166,7 @@ def test_ranker_weights_mechanism_overlap_and_deduplicates():
         "A copper oxide interface enables vacancy mediated charge transfer.",
         "vacancy mediated charge transfer", records, top_k=2,
     )
-    assert len(ranked) == 2
+    assert len(ranked) == 1
     assert ranked[0]["doi"] == "10.1/near"
     assert "mechanism_terms=" in ranked[0]["overlap_summary"]
 
@@ -355,3 +357,209 @@ def test_loop_submit_integrates_scoop_audit_and_fails_closed(tmp_path, monkeypat
     rejected = json.loads(state_path.read_text(encoding="utf-8"))
     assert rejected["status"] == "ITERATING"
     assert "SCOOP_MECHANISM_QUERY_MISSING" in capsys.readouterr().out
+
+
+
+def test_paper_record_subject_areas_remain_backward_compatible():
+    old_record = PaperRecord.from_dict({"doi": "10.1/old", "title": "Old record"})
+    assert old_record.subject_areas == "NOT_REPORTED"
+    newer_record = PaperRecord.from_dict({
+        "doi": "10.1/new", "title": "New record",
+        "subject_areas": ["Physical Sciences", "Chemistry"],
+        "future_unknown_key": "ignored",
+    })
+    assert newer_record.subject_areas == ["Physical Sciences", "Chemistry"]
+
+
+def test_search_engine_extracts_openalex_and_crossref_subject_areas():
+    class SubjectSession:
+        def get(self, url, **kwargs):
+            if "api.openalex.org" in url:
+                return MockResponse({"results": [{
+                    "doi": "10.5555/openalex-subject", "title": "PMS activation on copper MOF",
+                    "publication_year": 2026,
+                    "primary_topic": {
+                        "domain": {"display_name": "Physical Sciences"},
+                        "field": {"display_name": "Chemistry"},
+                    },
+                }]})
+            if url == CROSSREF_URL:
+                return MockResponse({"message": {"items": [{
+                    "DOI": "10.5555/crossref-subject", "type": "journal-article",
+                    "title": ["Peroxymonosulfate activation on copper MOF"],
+                    "subject": ["Materials Science", "Electrochemistry"],
+                }]}})
+            raise AssertionError(url)
+
+    engine = SearchEngine(session=SubjectSession())
+    openalex = engine._openalex("PMS copper MOF", None, None, 10)
+    crossref = engine._crossref("PMS copper MOF", None, None, 10)
+    assert openalex[0].subject_areas == ["Physical Sciences", "Chemistry"]
+    assert crossref[0].subject_areas == ["Materials Science", "Electrochemistry"]
+
+
+def test_non_biomedical_scoop_skips_pubmed_and_europe_pmc_and_keeps_preprints(tmp_path):
+    session = MockSession()
+    engine = SearchEngine(session=session, run_root=tmp_path)
+    engine.search(
+        "PMS activation copper MOF", max_results=20, run_id="non-biomedical",
+        exclude_biomedical_providers=True,
+    )
+    called_urls = [url for url, _ in session.calls]
+    assert not any("eutils.ncbi.nlm.nih.gov" in url for url in called_urls)
+    assert not any("europepmc" in url for url in called_urls)
+    assert any("api.openalex.org" in url for url in called_urls)
+    assert any(url == CROSSREF_URL for url in called_urls)
+    assert any(url == ARXIV_API_URL for url in called_urls)
+    assert any(
+        url == CROSSREF_URL and "type:posted-content" in kwargs.get("params", {}).get("filter", "")
+        for url, kwargs in session.calls
+    )
+
+
+def test_scoop_scan_automatically_excludes_biomedical_providers_for_materials_topic(tmp_path):
+    calls = []
+
+    class Searcher:
+        def search(self, query, **kwargs):
+            calls.append(kwargs)
+            return []
+
+    summary = run_scoop_scan(
+        hypothesis_id="H-materials-no-biomed",
+        claim="PMS activation on copper MOF drives persulfate radical chemistry.",
+        mechanism="peroxymonosulfate activation radical",
+        target_system="PMS copper MOF catalyst",
+        field_context="materials chemistry and electrochemistry",
+        as_of_year=2026, search_engine=Searcher(), output_dir=tmp_path,
+    )
+    assert summary.queries_executed
+    assert calls
+    assert all(call["exclude_biomedical_providers"] is True for call in calls)
+
+
+def test_ranker_blocks_cross_domain_journals_and_openalex_subjects_before_topk_and_blindspots(tmp_path):
+    valid = [
+        PaperRecord(
+            doi=f"10.7777/pms-valid-{index}",
+            title=f"Peroxymonosulfate activation on copper MOF catalyst {index}",
+            abstract="PMS activates persulfate radicals on copper oxide sites with DFT kinetics.",
+            source="OpenAlex",
+            subject_areas=["Physical Sciences", "Chemistry"],
+        )
+        for index in range(35)
+    ]
+    noise = [
+        PaperRecord(
+            doi="10.7777/surgery-generic-terms",
+            title="PMS water energy ratio transfer after surgical intervention",
+            journal="International Journal of Surgery", source="Crossref",
+        ),
+        PaperRecord(
+            doi="10.7777/cardiology-generic-terms",
+            title="Copper MOF energy ratio transfer in heart surgery outcomes",
+            journal="Journal of Cardiology", source="OpenAlex",
+        ),
+        PaperRecord(
+            doi="10.7777/economics-generic-terms",
+            title="Persulfate electrode energy transfer ratio economics",
+            journal="Journal of Economics and Finance", source="Crossref",
+        ),
+        PaperRecord(
+            doi="10.7777/law-generic-terms",
+            title="PMS catalyst transfer ratio in legal policy analysis",
+            journal="Journal of Law", source="Crossref",
+        ),
+        PaperRecord(
+            doi="10.7777/openalex-health-sciences",
+            title="PMS copper MOF energy transfer ratio study",
+            subject_areas=["Health Sciences"], source="OpenAlex",
+        ),
+        PaperRecord(
+            doi="10.7777/openalex-social-sciences",
+            title="Persulfate radical electrode water energy ratio study",
+            subject_areas=["Social Sciences"], source="OpenAlex",
+        ),
+    ]
+    records = noise + valid
+
+    ranked = rank_nearest_competitors(
+        "PMS activation on copper MOF drives persulfate radical chemistry.",
+        "peroxymonosulfate activation radical",
+        records,
+        target_system="PMS copper MOF catalyst",
+        field_context="materials chemistry and electrochemistry",
+        top_k=10,
+    )
+    noise_dois = {item.doi for item in noise}
+    assert len(ranked) == 10
+    assert not noise_dois.intersection(row["doi"] for row in ranked)
+
+    class Searcher:
+        def search(self, query, **kwargs):
+            return records
+
+    class Fetcher:
+        def fetch(self, doi, output_dir, **kwargs):
+            return SimpleNamespace(
+                main_status="ACCESS_FAILED", main_pdf_path=None, main_xml_path=None, main_html_path=None,
+            )
+
+    summary = run_scoop_scan(
+        hypothesis_id="H-domain-purity",
+        claim="PMS activation on copper MOF drives persulfate radical chemistry.",
+        mechanism="peroxymonosulfate activation radical",
+        target_system="PMS copper MOF catalyst",
+        field_context="materials chemistry and electrochemistry",
+        as_of_year=2026, limit_per_query=40, top_k=5,
+        search_engine=Searcher(), fulltext_fetcher=Fetcher(),
+        output_dir=tmp_path / "domain-purity",
+    )
+    assert len(summary.nearest_competitors) == 5
+    assert all(row["doi"] not in noise_dois for row in summary.nearest_competitors)
+    assert not noise_dois.intersection(summary.blind_spot_dois)
+    assert all(doi.startswith("10.7777/pms-valid-") for doi in summary.blind_spot_dois)
+
+
+def test_preprint_query_is_short_and_recalls_arxiv_and_chemrxiv(tmp_path):
+    queries = build_hypothesis_scoop_queries(
+        "PMS activation on copper MOF drives peroxymonosulfate radical chemistry.",
+        "peroxymonosulfate activation radical",
+        "PMS copper MOF catalyst interface under aqueous conditions",
+        as_of_year=2026,
+    )
+    preprint_query = next(query for query in queries if "Research Square" in query)
+    match = __import__("re").search(r"^\(([^()]*)\)", preprint_query)
+    assert match is not None
+    core_terms = __import__("re").findall(r"[A-Za-z0-9]+", match.group(1))
+    assert 3 <= len(core_terms) <= 5
+    assert "PMS copper MOF catalyst interface" not in preprint_query
+    assert "arXiv" in preprint_query and "ChemRxiv" in preprint_query
+
+    session = MockSession()
+    engine = SearchEngine(session=session, run_root=tmp_path)
+    engine.search(preprint_query, max_results=20, run_id="short-preprint-query")
+    urls = [url for url, _ in session.calls]
+    assert ARXIV_API_URL in urls
+    arxiv_call = next(kwargs for url, kwargs in session.calls if url == ARXIV_API_URL)
+    arxiv_query = arxiv_call["params"]["search_query"]
+    assert "all:activation" in arxiv_query and "all:peroxymonosulfate" in arxiv_query
+    assert " OR " in arxiv_query
+    assert any(
+        url == CROSSREF_URL and "type:posted-content" in kwargs.get("params", {}).get("filter", "")
+        for url, kwargs in session.calls
+    )
+
+
+def test_biomedical_context_classifier_uses_domain_context_not_generic_terms():
+    from find_problem.scoop_scanner import _is_biomedical_context
+
+    assert not _is_biomedical_context(
+        "materials chemistry", "PMS copper MOF catalyst",
+        "Peroxymonosulfate activation creates persulfate radicals.",
+    )
+    assert _is_biomedical_context(
+        "cardiovascular medicine", "cardiac stent",
+        "Clinical evaluation of patient outcomes after surgery.",
+    )
+    assert _is_biomedical_context("Health Sciences", "clinical biomaterial", "cell response")
