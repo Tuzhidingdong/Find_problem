@@ -72,7 +72,7 @@ def _core_terms(value: Any) -> list[str]:
 
 
 _BIOMEDICAL_CONTEXT_RE = re.compile(
-    r"\b(?:biomed(?:ical)?|biological|biology|medicine|medical|clinical|patient|"
+    r"\b(?:biomed(?:ical)?|biological|biology|health sciences?|public health|biochemistry|immunology|virology|genetics|microbiology|medicine|medical|clinical|patient|"
     r"disease|surgery|surgical|cardiology|cardiovascular|cardiac|heart|cancer|"
     r"tumou?r|oncology|nursing|dentistry|pharmacology|therapeutic|diagnostic)\b",
     re.I,

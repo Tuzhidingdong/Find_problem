@@ -562,3 +562,4 @@ def test_biomedical_context_classifier_uses_domain_context_not_generic_terms():
         "cardiovascular medicine", "cardiac stent",
         "Clinical evaluation of patient outcomes after surgery.",
     )
+    assert _is_biomedical_context("Health Sciences", "clinical biomaterial", "cell response")
