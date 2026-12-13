@@ -305,7 +305,7 @@ def test_extractor_preserves_custom_sections_and_reads_publisher_body_containers
     html_path.write_text(
         "<html><body><div class='Body'>"
         "<h1>A short communication</h1>"
-        "<div class='NLM_sec'><h2>Experimental observations</h2>"
+        "<div class='NLM_sec'><h2>Transport pathways</h2>"
         f"<p>{repeated * 3}</p></div>"
         "<div class='article__body'><h2>Mechanistic interpretation</h2>"
         f"<p>{repeated * 3}</p></div>"
@@ -318,9 +318,9 @@ def test_extractor_preserves_custom_sections_and_reads_publisher_body_containers
     )
     sections = {section.title: section.text for section in paper.sections}
 
-    assert "Experimental observations" in sections
+    assert "Transport pathways" in sections
     assert "Mechanistic interpretation" in sections
-    assert repeated.strip() in sections["Experimental observations"]
+    assert repeated.strip() in sections["Transport pathways"]
     assert repeated.strip() in sections["Mechanistic interpretation"]
 
 
