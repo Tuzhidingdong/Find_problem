@@ -181,29 +181,42 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
         else:
             for path, payload in _loop_payloads(run_dir):
                 state = str(payload.get("status", "ITERATING")).upper()
-                for hypothesis_id in _attempt_ids(payload):
-                    audit = scoop + f"/{hypothesis_id}.scoop_audit.json"
-                    resolved = scoop + f"/{hypothesis_id}.resolved.scoop_audit.json"
+                problem_key = re.sub(r"[^A-Za-z0-9._-]+", "_", str(payload.get("problem_id", "problem"))).strip("._-")
+                attempt_ids = _attempt_ids(payload)
+                for hypothesis_id in attempt_ids:
+                    stem = f"{problem_key}__{hypothesis_id}"
+                    audit = scoop + f"/{stem}.scoop_audit.json"
+                    resolved = scoop + f"/{stem}.resolved.scoop_audit.json"
                     if not Path(resolved).is_file():
-                        commands.append(
-                            f"find-problem scoop-scan --state {path} --hypothesis-id {hypothesis_id} "
-                            f"--claim \"<CLAIM>\" --mechanism \"<MECHANISM>\" "
-                            f"--target-system \"<TARGET_SYSTEM>\" --limit-per-query {manifest['limit_per_query']} "
-                            f"--top-k {manifest['top_k']} --output {audit}"
-                        )
+                        if not Path(audit).is_file():
+                            commands.append(
+                                f"find-problem scoop-scan --state {path} --hypothesis-id {hypothesis_id} "
+                                f"--claim \"<CLAIM>\" --mechanism \"<MECHANISM>\" "
+                                f"--target-system \"<TARGET_SYSTEM>\" --limit-per-query {manifest['limit_per_query']} "
+                                f"--top-k {manifest['top_k']} --output {audit}"
+                            )
                         commands.append(
                             f"find-problem resolve-blindspots --scoop-audit {audit} "
-                            f"--output {resolved} --output-dir {scoop}/{hypothesis_id}_resolution"
+                            f"--output {resolved} --output-dir {scoop}/{stem}_resolution"
                         )
                 if state == "ITERATING":
-                    commands.append(
+                    new_stem = f"{problem_key}__<NEW_HYPOTHESIS_ID>"
+                    new_audit = scoop + f"/{new_stem}.scoop_audit.json"
+                    new_resolved = scoop + f"/{new_stem}.resolved.scoop_audit.json"
+                    commands.extend([
+                        f"find-problem scoop-scan --state {path} --hypothesis-id <NEW_HYPOTHESIS_ID> "
+                        f"--claim \"<CLAIM>\" --mechanism \"<MECHANISM>\" "
+                        f"--target-system \"<TARGET_SYSTEM>\" --limit-per-query {manifest['limit_per_query']} "
+                        f"--top-k {manifest['top_k']} --output {new_audit}",
+                        f"find-problem resolve-blindspots --scoop-audit {new_audit} "
+                        f"--output {new_resolved} --output-dir {scoop}/{new_stem}_resolution",
                         f"find-problem loop submit --state {path} --hypothesis-id <NEW_HYPOTHESIS_ID> "
                         f"--claim \"<CLAIM>\" --mechanism \"<MECHANISM>\" "
-                        f"--target-system \"<TARGET_SYSTEM>\" --scoop-audit {scoop}/<ID>.resolved.scoop_audit.json "
+                        f"--target-system \"<TARGET_SYSTEM>\" --scoop-audit {new_resolved} "
                         f"--corpus-dir {recent}/extracted --findings <FOUR_VECTOR_FINDINGS.json> "
                         f"--gate-scores <GATE_SCORES.json> --topic-scores <TOPIC_SCORES.json> "
-                        f"--narrative <PROPOSAL_NARRATIVE.json>"
-                    )
+                        f"--narrative <PROPOSAL_NARRATIVE.json>",
+                    ])
         if not commands and unresolved_count:
             commands.append(
                 f"find-problem loop init --gap-report {recent}/gap_report_<REVIEW>.json "
@@ -348,7 +361,17 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
         all_terminal = bool(loops) and all(
             str(payload.get("status", "")).upper() in terminal for _, payload in loops
         )
-        if unresolved_ids and (missing_loop_ids or not all_terminal):
+        expected_resolved = {
+            re.sub(r"[^A-Za-z0-9._-]+", "_", str(payload.get("problem_id", "problem"))).strip("._-")
+            + "__" + hypothesis_id
+            for _, payload in loops for hypothesis_id in _attempt_ids(payload)
+        }
+        actual_resolved = {
+            path.name.replace(".resolved.scoop_audit.json", "")
+            for path in (run_dir / "scoop").glob("*.resolved.scoop_audit.json")
+        }
+        audits_complete = expected_resolved.issubset(actual_resolved)
+        if unresolved_ids and (missing_loop_ids or not all_terminal or not audits_complete):
             phase = "PHASE_3_HYPOTHESIS_LOOP"
             if loops:
                 completed.append("loop_initialization")
@@ -356,9 +379,7 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
                 missing.append("loop_initialization")
             if missing_loop_ids:
                 missing.append("uninitialized_unresolved_problems")
-            attempts = sum(len(_attempt_ids(payload)) for _, payload in loops)
-            resolved_audits = list((run_dir / "scoop").glob("*.resolved.scoop_audit.json"))
-            if attempts and len(resolved_audits) >= attempts:
+            if audits_complete and expected_resolved:
                 completed.extend(["scoop_scan", "resolve_blindspots"])
             else:
                 missing.extend(["scoop_scan", "resolve_blindspots"])
