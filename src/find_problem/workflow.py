@@ -378,7 +378,7 @@ def inspect_run_status(run_dir: Path) -> dict[str, Any]:
             for path in (run_dir / "scoop").glob("*.resolved.scoop_audit.json")
         }
         audits_complete = expected_resolved.issubset(actual_resolved)
-        if unresolved_ids and (missing_loop_ids or not all_terminal or not audits_complete):
+        if (unresolved_ids or loops) and (missing_loop_ids or not all_terminal or not audits_complete):
             phase = "PHASE_3_HYPOTHESIS_LOOP"
             if loops:
                 completed.append("loop_initialization")
@@ -430,6 +430,32 @@ def _score(value: Any) -> float:
     return float(value)
 
 
+def _dimension_score(card: Mapping[str, Any], direct_key: str, dimension_name: str) -> float:
+    direct = card.get(direct_key)
+    if isinstance(direct, (int, float)) and not isinstance(direct, bool):
+        return float(direct)
+    wanted = "".join(character for character in dimension_name.casefold() if character.isalnum())
+    dimensions = card.get("dimensions", [])
+    if isinstance(dimensions, list):
+        for row in dimensions:
+            if not isinstance(row, Mapping):
+                continue
+            actual = "".join(
+                character for character in str(row.get("name", "")).casefold()
+                if character.isalnum()
+            )
+            if actual == wanted:
+                return _score(row.get("capped_score"))
+    return -1.0
+
+
+def _safe_count(value: Any) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _survivor_key(item: tuple[Any, Any, Mapping[str, Any]]) -> tuple[Any, ...]:
     state, attempt, details = item
     card = _mapping(details.get("topic_scorecard"))
@@ -437,10 +463,10 @@ def _survivor_key(item: tuple[Any, Any, Mapping[str, Any]]) -> tuple[Any, ...]:
     blindspots = scoop.get("blind_spot_dois", [])
     return (
         _score(card.get("weighted_total")),
-        _score(card.get("anti_scoop_capped_score")),
-        _score(card.get("novelty_capped_score")),
+        _dimension_score(card, "anti_scoop_capped_score", "Anti-Scoop Confidence"),
+        _dimension_score(card, "novelty_capped_score", "Novelty & Paradigm Shift"),
         -len(blindspots) if isinstance(blindspots, list) else 0,
-        int(scoop.get("total_candidates_screened") or 0),
+        _safe_count(scoop.get("total_candidates_screened")),
         str(getattr(attempt, "hypothesis_id", "")),
     )
 
@@ -490,12 +516,15 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
     if survivors:
         state, attempt, details = survivors[0]
         scorecard = _mapping(details.get("topic_scorecard"))
+        recommendation = scorecard.get("recommendation")
+        if recommendation not in {"RECOMMEND", "CAUTION", "HOLD"}:
+            recommendation = "HOLD"
         top = {
             "problem_id": state.problem_id,
             "hypothesis_id": attempt.hypothesis_id,
             "topic": attempt.statement,
             "total_score": scorecard.get("weighted_total"),
-            "recommendation": scorecard.get("recommendation", "HOLD"),
+            "recommendation": recommendation,
         }
 
     audits: dict[str, Mapping[str, Any]] = {}
