@@ -176,9 +176,15 @@ def _phase_commands(run_dir: Path, manifest: Mapping[str, Any], phase: str,
                 f"find-problem extract --doi <RECENT_DOI> --xml <LOCAL_XML> "
                 f"--output {recent}/extracted"
             )
+            source_dir = str(run_dir / "recent" / "extracted")
+            corpus_path = str(run_dir / "recent" / "recent_extracted_papers.json")
             commands.append(
-                f"python -c \"# aggregate extracted JSON rows into "
-                f"{recent}/recent_extracted_papers.json\""
+                "python -c \"import json,pathlib; "
+                f"d=pathlib.Path({source_dir!r}); "
+                "rows=[json.loads(p.read_text(encoding='utf-8-sig')) "
+                "for p in sorted(d.glob('*.json'))]; "
+                f"pathlib.Path({corpus_path!r}).write_text("
+                "json.dumps(rows,ensure_ascii=False,indent=2),encoding='utf-8')\""
             )
         if "gap_evaluation" in missing:
             commands.append(
