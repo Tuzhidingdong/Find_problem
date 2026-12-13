@@ -38,6 +38,12 @@ retrieval:
   # cache_dir: runs/paper_cache
 
 vpn:
+  # Pure-HTTP WebVPN session (no browser required). Point cookie_file at a locally
+  # exported WebVPN cookie JSON and heartbeat_status_file at the status JSON written
+  # by your VPN heartbeat tooling. Keep real paths and all credential values out of
+  # version control; set them only in your local (gitignored) config/sources.yaml.
+  # cookie_file: "<absolute path to webvpn cookie JSON>"
+  # heartbeat_status_file: "<absolute path to vpn heartbeat status.json>"
   daily_limit: 10
   quota_file: runs/vpn_quota.json
 
