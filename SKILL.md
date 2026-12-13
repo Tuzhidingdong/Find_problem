@@ -315,3 +315,36 @@ claim provenance, and (d) a minimal aggregate count of eliminated attempts by st
 Show only `SURVIVED` hypotheses, not failed candidate details. If no loop survives, report
 **no surviving hypothesis** (and whether the attempt budget was exhausted) rather than relaxing
 the protocol.
+
+
+## Structured Proposal Narrative and Research Dossier (mandatory for survivors)
+
+Before submitting a candidate that is intended to become `SURVIVED`, create a
+`proposal_narrative.json` and pass it with `loop submit --narrative proposal_narrative.json`.
+The file is a structured, source-grounded proposal package, not free-form model prose:
+
+- `background`, `innovation`, and `significance` are lists of
+  `{ "text": "...", "dois": ["10...."] }` claim objects.
+- `state_of_the_art.summary` uses the same cited-claim shape.
+  `state_of_the_art.prior_works` is a list whose every entry contains
+  `doi`, `approach`, `key_finding`, and `limitation`.
+- `verification_plan` is a list of milestones. Each entry must include
+  `step`, `software_method`, `control_design`, `milestone`,
+  `falsification_threshold`, and a non-empty `dois` list.
+
+Every factual claim in the narrative must carry its supporting DOI list. Do not invent
+DOIs, article findings, quantitative parameters, or paid-access status. The DOI must be
+present in the inspected local literature corpus or in another explicitly verified source;
+a DOI string alone is not proof that a paper supports the claim. Preserve section and
+figure/table coordinates wherever the evidence gate supplies them. Compare every accessible
+Top-K competitor paper-by-paper, recording its approach, key finding, limitation,
+full-text access status, overlap, and key difference. Keep unread or extraction-failed
+Top-K DOI records in the blind-spot list; never call an unread paper evidence of novelty.
+
+The normal final deliverable is the full dossier:
+`find-problem report --loops-dir <loops_dir> --output <report.md> --format dossier`.
+Use `--format summary` only when a compact survivor overview is explicitly requested.
+Absent narrative fields or absent source data must render as `NOT_REPORTED`; do not
+fill them from model memory or plausible assumptions. The dossier's final DOI/section/
+figure-table table may contain only source coordinates that passed the applicable
+provenance gate.

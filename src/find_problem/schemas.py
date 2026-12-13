@@ -423,6 +423,129 @@ class TopicScorecard:
         )
 
 
+def _validate_narrative_dois(value: Any, field_name: str) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{field_name} must be a non-empty DOI list")
+    if not all(isinstance(doi, str) and doi.strip() for doi in value):
+        raise TypeError(f"{field_name} must contain non-empty DOI strings")
+    return list(dict.fromkeys(doi.strip() for doi in value))
+
+
+def _validate_narrative_claims(value: Any, field_name: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{field_name} must be a non-empty list of cited claim objects")
+    rows: list[dict[str, Any]] = []
+    for index, item in enumerate(value):
+        path = f"{field_name}[{index}]"
+        if not isinstance(item, dict):
+            raise TypeError(f"{path} must be an object")
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{path}.text must be a non-empty string")
+        rows.append({
+            **item,
+            "text": text.strip(),
+            "dois": _validate_narrative_dois(item.get("dois"), f"{path}.dois"),
+        })
+    return rows
+
+
+@dataclass
+class ProposalNarrative:
+    """Structured proposal narrative; every factual claim carries explicit DOI references.
+
+    JSON shape:
+      background / innovation / significance: [{text, dois: [...]}]
+      state_of_the_art: {summary: [{text, dois: [...]}],
+                         prior_works: [{doi, approach, key_finding, limitation}]}
+      verification_plan: [{step, software_method, control_design, milestone,
+                           falsification_threshold, dois: [...]}]
+    """
+
+    background: list[dict[str, Any]]
+    state_of_the_art: dict[str, Any]
+    innovation: list[dict[str, Any]]
+    significance: list[dict[str, Any]]
+    verification_plan: list[dict[str, Any]]
+
+    def __post_init__(self) -> None:
+        self.background = _validate_narrative_claims(self.background, "background")
+        self.innovation = _validate_narrative_claims(self.innovation, "innovation")
+        self.significance = _validate_narrative_claims(self.significance, "significance")
+
+        if not isinstance(self.state_of_the_art, dict):
+            raise TypeError("state_of_the_art must be an object")
+        summary = _validate_narrative_claims(
+            self.state_of_the_art.get("summary"), "state_of_the_art.summary"
+        )
+        prior_works = self.state_of_the_art.get("prior_works")
+        if not isinstance(prior_works, list):
+            raise TypeError("state_of_the_art.prior_works must be a list")
+        normalized_works: list[dict[str, Any]] = []
+        for index, work in enumerate(prior_works):
+            path = f"state_of_the_art.prior_works[{index}]"
+            if not isinstance(work, dict):
+                raise TypeError(f"{path} must be an object")
+            for key in ("doi", "approach", "key_finding", "limitation"):
+                if not isinstance(work.get(key), str) or not work[key].strip():
+                    raise ValueError(f"{path}.{key} must be a non-empty string")
+            normalized_works.append({
+                **work,
+                "doi": work["doi"].strip(),
+                "approach": work["approach"].strip(),
+                "key_finding": work["key_finding"].strip(),
+                "limitation": work["limitation"].strip(),
+            })
+        self.state_of_the_art = {
+            **self.state_of_the_art,
+            "summary": summary,
+            "prior_works": normalized_works,
+        }
+
+        if not isinstance(self.verification_plan, list) or not self.verification_plan:
+            raise ValueError("verification_plan must be a non-empty list")
+        normalized_steps: list[dict[str, Any]] = []
+        required = (
+            "step", "software_method", "control_design", "milestone",
+            "falsification_threshold",
+        )
+        for index, item in enumerate(self.verification_plan):
+            path = f"verification_plan[{index}]"
+            if not isinstance(item, dict):
+                raise TypeError(f"{path} must be an object")
+            for key in required:
+                if not isinstance(item.get(key), str) or not item[key].strip():
+                    raise ValueError(f"{path}.{key} must be a non-empty string")
+            normalized_steps.append({
+                **item,
+                **{key: item[key].strip() for key in required},
+                "dois": _validate_narrative_dois(item.get("dois"), f"{path}.dois"),
+            })
+        self.verification_plan = normalized_steps
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "background": self.background,
+            "state_of_the_art": self.state_of_the_art,
+            "innovation": self.innovation,
+            "significance": self.significance,
+            "verification_plan": self.verification_plan,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ProposalNarrative":
+        if not isinstance(data, dict):
+            raise TypeError("proposal narrative must be a JSON object")
+        required = (
+            "background", "state_of_the_art", "innovation",
+            "significance", "verification_plan",
+        )
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise ValueError("proposal narrative is missing fields: " + ", ".join(missing))
+        return cls(**{key: data[key] for key in required})
+
+
 SCHEMA_VERSION = "1.0"
 
 
