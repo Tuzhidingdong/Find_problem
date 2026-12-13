@@ -529,7 +529,7 @@ def test_preprint_query_is_short_and_recalls_arxiv_and_chemrxiv(tmp_path):
         as_of_year=2026,
     )
     preprint_query = next(query for query in queries if "Research Square" in query)
-    match = __import__("re").search(r"^\\(([^()]*)\\)", preprint_query)
+    match = __import__("re").search(r"^\(([^()]*)\)", preprint_query)
     assert match is not None
     core_terms = __import__("re").findall(r"[A-Za-z0-9]+", match.group(1))
     assert 3 <= len(core_terms) <= 5
@@ -541,6 +541,10 @@ def test_preprint_query_is_short_and_recalls_arxiv_and_chemrxiv(tmp_path):
     engine.search(preprint_query, max_results=20, run_id="short-preprint-query")
     urls = [url for url, _ in session.calls]
     assert ARXIV_API_URL in urls
+    arxiv_call = next(kwargs for url, kwargs in session.calls if url == ARXIV_API_URL)
+    arxiv_query = arxiv_call["params"]["search_query"]
+    assert "all:activation" in arxiv_query and "all:peroxymonosulfate" in arxiv_query
+    assert " OR " in arxiv_query
     assert any(
         url == CROSSREF_URL and "type:posted-content" in kwargs.get("params", {}).get("filter", "")
         for url, kwargs in session.calls

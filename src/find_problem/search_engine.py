@@ -397,7 +397,11 @@ class SearchEngine:
         ))[:12]
         if not terms:
             raise ValueError("arXiv query contains no searchable terms")
-        anchor_count = min(4, len(terms))
+        preprint_hints = {"preprint", "arxiv", "chemrxiv", "bioarxiv"}
+        anchor_count = min(
+            2 if any(term.casefold() in preprint_hints for term in terms) else 4,
+            len(terms),
+        )
         anchor_clause = " AND ".join(f"all:{term}" for term in terms[:anchor_count])
         optional_terms = terms[anchor_count:]
         arxiv_query = (
