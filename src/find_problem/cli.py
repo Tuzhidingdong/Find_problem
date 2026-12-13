@@ -164,6 +164,8 @@ def _fetch(args: argparse.Namespace) -> int:
                     "oa_only": args.oa_only,
                     "max_vpn_downloads": args.max_vpn_downloads,
                 }
+                if getattr(args, "allow_vpn_pdf", False):
+                    fetch_options["allow_vpn_pdf"] = True
                 cdp_html = bool(
                     getattr(args, "cdp_html", False) or getattr(args, "save_figures", False)
                 )
@@ -1240,6 +1242,8 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
                        help="use only open-access sources; disable WebVPN and Edge CDP")
     fetch.add_argument("--require-pdf", action="store_true",
                        help="require a verified PDF; PMC XML alone is not sufficient")
+    fetch.add_argument("--allow-vpn-pdf", action="store_true", default=False,
+                       help="opt in to WebVPN main-text and SI PDF downloads; default uses zero VPN PDF quota")
     fetch.add_argument("--max-vpn-downloads", type=int, default=None,
                        help="override the daily WebVPN download-attempt limit")
     fetch.add_argument("--cdp-html", action="store_true",
