@@ -720,32 +720,41 @@ class SearchEngine:
                     ),
                 )
 
-        # Pass B: broad metadata recall, retaining review-only semantics when requested.
-        run_provider(
-            "OpenAlex",
-            lambda: self._openalex(
-                query, year_from, year_to, max_results, reviews_only,
-                publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
-            ),
-        )
-        run_provider(
-            "Crossref",
-            lambda: self._crossref(
-                query, year_from, year_to, max_results, reviews_only,
-                publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
-            ),
-        )
+        # Pass B: broad metadata recall. Keep the legacy positional call shape when
+        # no publisher filter is requested so injected/custom provider adapters remain compatible.
+        def openalex_pass_b() -> list[PaperRecord]:
+            if publisher_prefixes:
+                return self._openalex(
+                    query, year_from, year_to, max_results, reviews_only,
+                    publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+                )
+            return self._openalex(query, year_from, year_to, max_results, reviews_only)
+
+        def crossref_pass_b() -> list[PaperRecord]:
+            if publisher_prefixes:
+                return self._crossref(
+                    query, year_from, year_to, max_results, reviews_only,
+                    publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+                )
+            return self._crossref(query, year_from, year_to, max_results, reviews_only)
+
+        run_provider("OpenAlex", openalex_pass_b)
+        run_provider("Crossref", crossref_pass_b)
         if not exclude_biomedical_providers:
             run_provider("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only))
             run_provider("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only))
         if include_preprints:
-            run_provider(
-                "CrossrefPreprints",
-                lambda: self._crossref(
+            def crossref_preprints() -> list[PaperRecord]:
+                if publisher_prefixes:
+                    return self._crossref(
+                        query, year_from, year_to, max_results, reviews_only, preprints_only=True,
+                        publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+                    )
+                return self._crossref(
                     query, year_from, year_to, max_results, reviews_only, preprints_only=True,
-                    publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
-                ),
-            )
+                )
+
+            run_provider("CrossrefPreprints", crossref_preprints)
             run_provider(
                 "arXiv",
                 lambda: ([record for record in self._arxiv(query, max_results)

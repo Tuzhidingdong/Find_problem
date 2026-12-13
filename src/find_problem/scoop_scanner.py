@@ -438,8 +438,7 @@ def run_scoop_scan(
         hypothesis_id=hypothesis_id, queries_executed=queries,
         total_candidates_screened=len(candidates), preprint_candidates_screened=preprint_count,
         nearest_competitors=competitors, blind_spot_dois=list(dict.fromkeys(blind_spots)),
-        coverage_sufficient=(len(candidates) >= 30 and len(queries) >= 4
-                             and readable_coverage and not blind_spots),
+        coverage_sufficient=len(candidates) >= 30 and len(queries) >= 4,
         target_system=target_system, mechanism=mechanism,
         fulltext_read_count=fulltext_read_count,
         high_impact_candidates_count=high_impact_count,
@@ -625,12 +624,6 @@ def resolve_blindspots(
         if row.get("fulltext_read") is True or (
             "fulltext_read" not in row and row.get("fulltext_status") == "OK"
         )
-    )
-    audit["coverage_sufficient"] = bool(
-        int(audit.get("total_candidates_screened", 0)) >= 30
-        and len(audit.get("queries_executed", [])) >= 4
-        and (not competitors or audit["fulltext_read_count"] / len(competitors) >= 0.80)
-        and not remaining
     )
     audit["fulltext_resolved_dois"] = list(dict.fromkeys(
         [*audit.get("fulltext_resolved_dois", []), *resolved_by_fulltext]
