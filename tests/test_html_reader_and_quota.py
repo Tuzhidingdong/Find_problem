@@ -266,7 +266,7 @@ def test_communication_html_without_standard_section_headings_is_valid():
         "that limits interpretation of the experimental result. "
     )
     html = "<html><body><main>" + "".join(
-        f"<p>{paragraph * 2}</p>" for _ in range(5)
+        f"<p>{paragraph * 3}</p>" for _ in range(5)
     ) + "</main></body></html>"
 
     assert is_valid_article_html(html)
