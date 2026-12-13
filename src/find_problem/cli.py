@@ -359,7 +359,7 @@ def _audit(args: argparse.Namespace) -> int:
         from find_problem.anomaly_miner import mine_anomalies
         from find_problem.falsification_engine import run_falsification_audit
         from find_problem.provenance_gate import verify_claims
-        from find_problem.schemas import ExtractedPaper, ProposalNarrative
+        from find_problem.schemas import ExtractedPaper
 
         corpus = []
         if args.extracted_paper:
@@ -736,7 +736,7 @@ def _loop_submit(args: argparse.Namespace) -> int:
             _merge_gate_reports, verify_hypothesis_evidence, verify_open_problem,
             verify_scoop_audit,
         )
-        from find_problem.schemas import ExtractedPaper
+        from find_problem.schemas import ExtractedPaper, ProposalNarrative
         from find_problem.topic_scorer import score_topic
 
         state = load_loop_state(args.state)
