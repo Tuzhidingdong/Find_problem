@@ -747,7 +747,12 @@ class SearchEngine:
                     publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
                 ),
             )
-            run_provider("arXiv", lambda: self._arxiv(query, max_results))
+            run_provider(
+                "arXiv",
+                lambda: ([record for record in self._arxiv(query, max_results)
+                          if _is_review_like(None, record.title)]
+                         if reviews_only else self._arxiv(query, max_results)),
+            )
         if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
             run_provider(
                 "SemanticScholar",
@@ -790,12 +795,6 @@ class SearchEngine:
                 record.doi, record.publisher, selected_publishers, publisher_prefixes
             ):
                 continue
-            if reviews_only and not record.is_preprint and not _is_review_like(None, record.title):
-                # Venue-directed metadata can mark publication type as review even where
-                # provider titles omit the word; the venue pass itself is trusted only
-                # for the journal identity, not as a substitute for review article metadata.
-                if record.venue_tier not in { "TIER1_FLAGSHIP", "TIER2_HIGH_IMPACT" }:
-                    continue
             filtered.append(record)
 
         query_terms = set(re.findall(r"[a-z0-9]+", query.casefold()))

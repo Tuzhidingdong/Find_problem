@@ -168,6 +168,9 @@ def test_provider_pagination_returns_at_least_50_openalex_and_crossref_records()
     assert len(cr) == 50
     assert len({paper.doi for paper in oa}) == 50
     assert len({paper.doi for paper in cr}) == 50
+    assert oa[0].cited_by_count == 0
+    assert cr[0].cited_by_count == 0
+    assert cr[0].publisher == "elsevier"
 
 
 def test_citation_and_venue_metadata_roundtrip_with_legacy_compatibility():
@@ -194,3 +197,82 @@ def test_citation_and_venue_metadata_roundtrip_with_legacy_compatibility():
     legacy_summary = ScoopAuditSummary.from_dict({"hypothesis_id": "H-legacy"})
     assert legacy_summary.fulltext_read_count == 0
     assert legacy_summary.high_impact_candidates_count == 0
+
+
+def test_snowball_search_returns_forward_citing_openalex_works(tmp_path):
+    seen_filters = []
+
+    def handler(url, kwargs):
+        params = kwargs.get("params", {})
+        if url.endswith("/https://doi.org/10.1021/seed"):
+            return FakeResponse({"id": "https://openalex.org/W123"})
+        if "api.openalex.org/works" in url and "cites:W123" in params.get("filter", ""):
+            seen_filters.append(params["filter"])
+            return FakeResponse({
+                "results": [_oa_item("10.1038/citing.1", "Citing work on catalyst durability", "Nature", cited=57)],
+                "meta": {"next_cursor": None},
+            })
+        if "api.openalex.org/works" in url:
+            return FakeResponse({"results": [], "meta": {"next_cursor": None}})
+        if "api.crossref.org/works" in url:
+            return FakeResponse({"message": {"items": [], "next-cursor": None}})
+        raise AssertionError(url)
+
+    engine = SearchEngine(session=RoutingSession(handler), run_root=tmp_path)
+    records = engine.search(
+        "catalyst durability", snowball_dois=["10.1021/seed"],
+        include_preprints=False, exclude_biomedical_providers=True,
+        max_results=20, run_id="snowball",
+    )
+    assert [record.doi for record in records] == ["10.1038/citing.1"]
+    assert records[0].source == "OpenAlex:snowball"
+    assert records[0].cited_by_count == 57
+    assert any("cites:W123" in value for value in seen_filters)
+
+
+def test_fulltext_readability_below_eighty_percent_caps_anti_scoop():
+    from find_problem.topic_scorer import DIMENSION_WEIGHTS, score_topic
+
+    raw = {
+        "hypothesis_id": "H-readability",
+        "problem_id": "P-readability",
+        "scores": {name: 5 for name, _ in DIMENSION_WEIGHTS},
+    }
+    scoop = {
+        "total_candidates_screened": 80,
+        "blind_spot_dois": [],
+        "fulltext_read_count": 7,
+        "nearest_competitors": [{"fulltext_read": index < 7} for index in range(10)],
+    }
+    card = score_topic(
+        raw, scoop_audit=scoop,
+        physical_precheck={"temperature": "298 K", "concentration": "0.1 M"},
+        gate_results=[],
+    )
+    anti_scoop = next(item for item in card.dimensions if item.name == "Anti-Scoop Confidence")
+    assert anti_scoop.capped_score == 2
+    assert "可读率不足 7/10" in (anti_scoop.cap_reason or "")
+
+
+def test_exact_eighty_percent_fulltext_readability_meets_the_floor():
+    from find_problem.topic_scorer import DIMENSION_WEIGHTS, score_topic
+
+    raw = {
+        "hypothesis_id": "H-readability-floor",
+        "problem_id": "P-readability-floor",
+        "scores": {name: 5 for name, _ in DIMENSION_WEIGHTS},
+    }
+    scoop = {
+        "total_candidates_screened": 80,
+        "blind_spot_dois": [],
+        "fulltext_read_count": 8,
+        "nearest_competitors": [{"fulltext_read": index < 8} for index in range(10)],
+    }
+    card = score_topic(
+        raw, scoop_audit=scoop,
+        physical_precheck={"temperature": "298 K", "concentration": "0.1 M"},
+        gate_results=[],
+    )
+    anti_scoop = next(item for item in card.dimensions if item.name == "Anti-Scoop Confidence")
+    assert anti_scoop.capped_score == 5
+    assert anti_scoop.cap_reason is None
