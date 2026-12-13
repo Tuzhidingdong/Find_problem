@@ -36,17 +36,20 @@ evidence as supportive evidence.
 
     find-problem search --query "<研究主题>" --reviews-only --run-id <run_id> --output-root runs
     find-problem fetch --manifest runs/<run_id>/reviews/review_fetch_manifest.json --output-dir runs/<run_id>/reviews --oa-only
+    find-problem fetch --manifest runs/<run_id>/reviews/review_vpn_html_fallback_manifest.json --output-dir runs/<run_id>/reviews
     find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/reviews/extracted
     find-problem mine-reviews --extracted-paper runs/<run_id>/reviews/extracted/<文献>.json --review-year <年份> --output runs/<run_id>/reviews/open_problems_<文献>.json
 
+    find-problem search --query "<问题检索式>" --year-from <综述发表年+1> --year-to <当前年> --run-id <problem_id> --output-root runs/<run_id>/recent/searches
     find-problem fetch --manifest runs/<run_id>/recent/recent_fetch_manifest.json --output-dir runs/<run_id>/recent --oa-only
+    find-problem fetch --manifest runs/<run_id>/recent/recent_vpn_html_fallback_manifest.json --output-dir runs/<run_id>/recent
     find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/recent/extracted
     find-problem verify-gaps --problems runs/<run_id>/reviews/open_problems_<综述>.json --run-id <run_id> --output-root runs --output runs/<run_id>/recent/gap_report_<综述>.json
 
     find-problem loop init --gap-report runs/<run_id>/recent/gap_report_<综述>.json --output-dir runs/<run_id>/loops --max-attempts 3
-    find-problem scoop-scan --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --limit-per-query 25 --top-k 10 --output runs/<run_id>/scoop/<H1_v1>.scoop_audit.json
-    find-problem resolve-blindspots --scoop-audit runs/<run_id>/scoop/<H1_v1>.scoop_audit.json --output runs/<run_id>/scoop/<H1_v1>.resolved.scoop_audit.json --output-dir runs/<run_id>/scoop/<H1_v1>_resolution
-    find-problem loop submit --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --scoop-audit runs/<run_id>/scoop/<H1_v1>.resolved.scoop_audit.json --corpus-dir runs/<run_id>/recent/extracted --findings <四向反证.json> --gate-scores <三门槛与物理预检.json> --topic-scores <六维评分.json> --narrative <proposal_narrative.json>
+    find-problem scoop-scan --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --limit-per-query 25 --top-k 10 --output runs/<run_id>/scoop/<problem_id>__<H1_v1>.scoop_audit.json
+    find-problem resolve-blindspots --scoop-audit runs/<run_id>/scoop/<problem_id>__<H1_v1>.scoop_audit.json --output runs/<run_id>/scoop/<problem_id>__<H1_v1>.resolved.scoop_audit.json --output-dir runs/<run_id>/scoop/<problem_id>__<H1_v1>_resolution
+    find-problem loop submit --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --scoop-audit runs/<run_id>/scoop/<problem_id>__<H1_v1>.resolved.scoop_audit.json --corpus-dir runs/<run_id>/recent/extracted --findings <四向反证.json> --gate-scores <三门槛与物理预检.json> --topic-scores <六维评分.json> --narrative <proposal_narrative.json>
 
     find-problem run finalize --run-id <run_id>
 
