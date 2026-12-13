@@ -93,21 +93,25 @@ hypothesis.
    network requests. PMC XML and valid publisher full-text HTML are sufficient for reading and
    extraction unless a PDF is explicitly required. Online HTML reading and PMC XML cost **0 PDF
    quota**.
-3. For shortlisted decisive papers, try the UCAS WebVPN online full-text HTML reader before a main
-   PDF download. Reserve WebVPN PDF downloads (including SI PDFs) for cases where full-text HTML is
-   unavailable or supplementary PDF files are required. Use `--require-pdf` only when a verified
-   main PDF is genuinely needed.
+3. For shortlisted decisive papers, try public publisher full-text HTML first, then the UCAS
+   WebVPN online full-text HTML reader. The standard fetch path MUST NOT download WebVPN main-text
+   PDFs or SI PDFs: do not pass `--allow-vpn-pdf`. Both are disabled by default and consume **0
+   PDF quota**. Only when the owner explicitly authorizes WebVPN PDF acquisition may the operator
+   add `--allow-vpn-pdf`; use `--require-pdf` only when a verified main PDF is genuinely required
+   (this flag also explicitly permits the WebVPN PDF fallback).
 4. The daily quota counts **only verified PDF files actually downloaded through WebVPN**. HTTP
    errors, timeouts, authentication failures, redirects/login pages, corrupt/non-PDF responses,
-   PMC XML, and online HTML reading consume **0 PDF quota**. Check the remaining quota before each
-   WebVPN PDF request and record usage only after the downloaded bytes pass PDF validation. Never
-   bypass, reset, or silently override the local quota ledger. When no PDF quota remains, stop PDF
-   downloads and report the quota-exceeded condition; online HTML reading may still proceed.
+   PMC XML, and public/WebVPN full-text HTML consume **0 PDF quota**. Check the remaining quota
+   before each explicitly authorized WebVPN PDF request and record usage only after the downloaded
+   bytes pass PDF validation. Never bypass, reset, or silently override the local quota ledger.
+   Without explicit PDF authorization, stop after the public and WebVPN HTML routes fail and report
+   `html_paywall_or_unsupported_route`; do not attempt main-text or SI PDF downloads.
 
 ## Default retrieval: pure HTTP headless
 
-1. The default and preferred retrieval path is fully headless HTTP: open-access sources and
-   PMC XML first, then `VpnSession` with a WebVPN cookie JSON for `Tier2_WebVPN_HTML`.
+1. The default and preferred retrieval path is fully headless HTTP: local cache, PMC XML,
+   public publisher full-text HTML (`Tier1_OA_HTML`), then `VpnSession` with a WebVPN cookie JSON
+   for `Tier2_WebVPN_HTML`. This default path has a hard zero-WebVPN-PDF policy.
 2. Never launch Edge, create a new Edge profile, or trigger a remote-debugging approval
    dialog unless the user explicitly asks for it. The execution Agent must not open browser
    windows on its own initiative.
