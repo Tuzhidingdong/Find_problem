@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+from find_problem.dossier_renderer import render_research_dossier
+from find_problem.hypothesis_loop import init_loop, record_attempt
+from find_problem.schemas import OpenProblem, Provenance
+
+
+def _narrative(doi: str) -> dict:
+    claim = [{"text": "A source-backed field bottleneck exists.", "dois": [doi]}]
+    return {
+        "background": claim,
+        "state_of_the_art": {
+            "summary": [{"text": "Recent work has improved the method but left a causal gap.", "dois": [doi]}],
+            "prior_works": [{
+                "doi": doi,
+                "approach": "Operando measurement under controlled cycling.",
+                "key_finding": "The response depends on operating conditions.",
+                "limitation": "The rate-limiting mechanism was not isolated.",
+            }],
+        },
+        "innovation": [{"text": "The proposed mechanism separates bulk and surface contributions.", "dois": [doi]}],
+        "significance": [{"text": "The result could establish a transferable causal descriptor.", "dois": [doi]}],
+        "verification_plan": [{
+            "step": "Calculate and measure the rate-limiting pathway.",
+            "software_method": "DFT plus kinetic modelling",
+            "control_design": "Pristine, defect-rich and blank controls",
+            "milestone": "Converged energy barriers and validated rate trend",
+            "falsification_threshold": "Reject if the predicted barrier shift is below 0.10 eV.",
+            "dois": [doi],
+        }],
+    }
+
+
+def _state(tmp_path, hypothesis_id: str, score: float):
+    doi = "10.1234/review-dossier"
+    problem = OpenProblem(
+        problem_id=f"OP-{hypothesis_id}",
+        statement="A source-backed unresolved research question.",
+        field_context="electrochemical energy storage",
+        review_doi=doi,
+        review_year=2025,
+        provenance=Provenance(doi, "Outlook", "Figure 2"),
+        source_excerpt="The dominant mechanism under practical operation remains unresolved.",
+    )
+    state = init_loop(problem, state_path=tmp_path / f"{hypothesis_id}.loop.json")
+    state._pending_attempt_details = {
+        "hypothesis_id": hypothesis_id,
+        "topic_scorecard": {
+            "weighted_total": score,
+            "recommendation": "RECOMMEND" if score >= 80 else "HOLD",
+            "dimensions": [
+                {"name": f"Dimension {index}", "raw_score": 5, "capped_score": 5 if score >= 80 else 3,
+                 "weight": 1 / 6, "rationale": "Source-backed rationale", "evidence_dois": [doi]}
+                for index in range(1, 7)
+            ],
+            "blocking_risks": [],
+        },
+        "proposal_narrative": _narrative(doi),
+        "physical_precheck_summary": {
+            "passed": True,
+            "summary": "Energetic and timescale estimates are within the stated operating window.",
+            "parameters": {"barrier": "0.42 eV", "timescale": "seconds"},
+        },
+        "scoop_audit": {
+            "total_candidates_screened": 45,
+            "preprint_candidates_screened": 8,
+            "coverage_sufficient": True,
+            "queries_executed": ["q1", "q2", "q3", "q4"],
+            "nearest_competitors": [{
+                "doi": "10.1234/competitor",
+                "title": "A close prior-art study",
+                "fulltext_status": "OK",
+                "overlap_summary": "Shares the target material but not the proposed mechanism.",
+                "key_difference": "No bulk-defect kinetic pathway was tested.",
+            }],
+            "blind_spot_dois": ["10.1234/unread-paywalled"],
+        },
+        "experimental_prediction": "The normalized rate changes by at least 20% under isotope substitution.",
+    }
+    return record_attempt(
+        state,
+        statement=f"Candidate {hypothesis_id} tests a new causal mechanism.",
+        mechanism_summary="A defect-mediated transport mechanism.",
+        target_system="operating electrode",
+        audit_result={
+            "overall_survives": True,
+            "matrix": [{
+                "attack_vector": "direct_counterexamples",
+                "provenance": [{
+                    "doi": doi, "section": "Results", "figure_table": "Figure 1"
+                }],
+                "evidence": [{
+                    "provenance": {"doi": doi, "section": "Results", "figure_table": "Figure 1"}
+                }],
+            }],
+            "provenance_report": {"passed": True},
+        },
+        provenance_passed=True,
+    )
+
+
+def test_dossier_contains_all_sections_and_explicit_blind_spots(tmp_path):
+    state = _state(tmp_path, "H-dossier", 94.0)
+    report = render_research_dossier([state])
+    for section in (
+        "## Executive Summary",
+        "## 一、选题背景与原始综述锚点",
+        "## 二、当前研究进展与局限总结",
+        "## 三、科学假设与核心创新点",
+        "## 四、研究意义",
+        "## 五、验证路线与可证伪判据",
+        "## 六、全方位防撞车审计与最接近竞品对比",
+        "## 七、完整文献溯源表",
+        "## 精简附录：被淘汰假设的死因统计",
+    ):
+        assert section in report
+    assert "10.1234/unread-paywalled" in report
+    assert "🔴" in report
+    assert "NOT_REPORTED" in report
+
+
+def test_dossier_ranks_by_topic_weighted_total(tmp_path):
+    low = _state(tmp_path, "H-low", 68.0)
+    high = _state(tmp_path, "H-high", 96.5)
+    report = render_research_dossier([low, high])
+    first = report.index("| 1 | OP-H-high | H-high |")
+    second = report.index("| 2 | OP-H-low | H-low |")
+    assert first < second
+    assert report.index("# Dossier 1: H-high") < report.index("# Dossier 2: H-low")
+
+
+def test_dossier_marks_missing_narrative_instead_of_fabricating(tmp_path):
+    state = _state(tmp_path, "H-no-narrative", 75.0)
+    state._attempt_details["H-no-narrative"]["proposal_narrative"] = None
+    report = render_research_dossier([state])
+    assert "NOT_REPORTED" in report
+
+
+def test_proposal_narrative_rejects_uncited_factual_claims():
+    from find_problem.schemas import ProposalNarrative
+
+    payload = _narrative("10.1234/example")
+    payload["background"] = [{"text": "An uncited assertion.", "dois": []}]
+    try:
+        ProposalNarrative.from_dict(payload)
+    except ValueError as exc:
+        assert "DOI list" in str(exc)
+    else:
+        raise AssertionError("uncited factual claims must be rejected")
