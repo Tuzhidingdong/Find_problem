@@ -431,6 +431,7 @@ def test_public_si_failure_then_webvpn_si_success_is_counted_after_pdf_validatio
     )
     result = fetcher.fetch(
         "10.1021/example", tmp_path, include_si=True, cdp_html=True, save_figures=False,
+        allow_vpn_pdf=True,
     )
     assert result.main_status.value == "OK"
     assert result.si_status.value == "OK"
