@@ -92,7 +92,7 @@ def test_webvpn_full_text_html_precedes_pdf_and_costs_zero_quota(tmp_path):
     body = article_html().encode("utf-8")
 
     def vpn_handler(url, kwargs):
-        assert "/doi/10.1021/acs.html-reader" in url
+        assert "/doi/full/10.1021/acs.html-reader" in url
         assert "/pdf/" not in url
         return FakeResponse(content=body, url=url)
 
@@ -214,6 +214,114 @@ def test_extractor_reads_publisher_html_sections_captions_and_si_links(tmp_path)
         for item in paper.sections
     )
     assert "Footer navigation" not in " ".join(sections.values())
+
+
+def test_default_fetch_never_attempts_webvpn_main_or_si_pdf(tmp_path, monkeypatch):
+    def vpn_handler(url, kwargs):
+        return FakeResponse(status=404, content=b"HTML route unavailable", url=url)
+
+    fetcher, _vpn, _vpn_session, quota_path = build_fetcher(
+        tmp_path, vpn_handler, daily_limit=10,
+    )
+    calls = []
+
+    def forbidden_pdf(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("_webvpn_download must remain unreachable by default")
+
+    monkeypatch.setattr(fetcher, "_webvpn_download", forbidden_pdf)
+    result = fetcher.fetch(
+        "10.1021/acs.zero-pdf-default", tmp_path, include_si=True,
+    )
+
+    assert result.main_status is MainFetchStatus.ACCESS_FAILED
+    assert result.error_reason == "html_paywall_or_unsupported_route"
+    assert calls == []
+    assert not quota_path.exists()
+
+
+def test_allow_vpn_pdf_explicitly_enables_verified_pdf_fallback(tmp_path):
+    pdf = b"%PDF-1.7\n" + b"verified article bytes " * 20
+
+    def vpn_handler(url, kwargs):
+        if "/doi/pdf/" in url:
+            return FakeResponse(content=pdf, url=url)
+        return FakeResponse(content=b"<html><body>Paywall or abstract only.</body></html>", url=url)
+
+    fetcher, _vpn, _vpn_session, quota_path = build_fetcher(tmp_path, vpn_handler)
+    result = fetcher.fetch(
+        "10.1021/acs.explicit-pdf", tmp_path, include_si=False, allow_vpn_pdf=True,
+    )
+
+    assert result.main_status is MainFetchStatus.OK
+    assert result.method_used == "Tier2_UCAS_WebVPN"
+    assert Path(result.main_pdf_path).read_bytes() == pdf
+    assert VpnQuotaLedger(quota_path, daily_limit=10).usage()["used"] == 1
+
+
+def test_communication_html_without_standard_section_headings_is_valid():
+    paragraph = (
+        "The communication reports a reproducible observation, discusses the controls, "
+        "compares the response with prior measurements, and identifies the uncertainty "
+        "that limits interpretation of the experimental result. "
+    )
+    html = "<html><body><main>" + "".join(
+        f"<p>{paragraph * 2}</p>" for _ in range(5)
+    ) + "</main></body></html>"
+
+    assert is_valid_article_html(html)
+
+
+def test_public_full_text_html_is_saved_as_tier1_without_vpn(tmp_path):
+    body = article_html().encode("utf-8")
+
+    fetcher, vpn, _vpn_session, quota_path = build_fetcher(
+        tmp_path, lambda url, kwargs: FakeResponse(status=404, url=url),
+    )
+
+    def public_handler(url, kwargs):
+        if "/doi/full/10.1021/acs.public-html" in url:
+            return FakeResponse(content=body, url=url)
+        return metadata_handler(url, kwargs)
+
+    fetcher.session = RoutingSession(public_handler)
+    result = fetcher.fetch(
+        "10.1021/acs.public-html", tmp_path, include_si=False,
+    )
+
+    assert result.main_status is MainFetchStatus.OK
+    assert result.method_used == "Tier1_OA_HTML"
+    assert Path(result.main_html_path).read_bytes() == body
+    assert vpn.calls == 0
+    assert not quota_path.exists()
+
+
+def test_extractor_preserves_custom_sections_and_reads_publisher_body_containers(tmp_path):
+    repeated = (
+        "Detailed evidence describes the experimental observation, control measurements, "
+        "uncertainty analysis, and comparison with the established mechanism. "
+    )
+    html_path = tmp_path / "communication.article.html"
+    html_path.write_text(
+        "<html><body><div class='Body'>"
+        "<h1>A short communication</h1>"
+        "<div class='NLM_sec'><h2>Experimental observations</h2>"
+        f"<p>{repeated * 3}</p></div>"
+        "<div class='article__body'><h2>Mechanistic interpretation</h2>"
+        f"<p>{repeated * 3}</p></div>"
+        "</div></body></html>",
+        encoding="utf-8",
+    )
+
+    paper = LiteratureExtractor().extract(
+        "10.1021/acs.custom-sections", html_path=html_path,
+    )
+    sections = {section.title: section.text for section in paper.sections}
+
+    assert "Experimental observations" in sections
+    assert "Mechanistic interpretation" in sections
+    assert repeated.strip() in sections["Experimental observations"]
+    assert repeated.strip() in sections["Mechanistic interpretation"]
 
 
 __ARTICLE_HTML__ = """<!doctype html>
