@@ -723,8 +723,9 @@ def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_pa
         "--output-dir", str(tmp_path / "fulltext"),
     ]) == 0
     resolved = json.loads(output_path.read_text(encoding="utf-8"))
-    assert calls == [("10.7777/cdp-success", True), ("10.7777/background", True),
-                     ("10.7777/off-domain", True), ("10.7777/recent-direct", True)]
+    # --cdp-html is a deprecated compatibility flag; retrieval uses isolated headless HTML.
+    assert calls == [("10.7777/cdp-success", False), ("10.7777/background", False),
+                     ("10.7777/off-domain", False), ("10.7777/recent-direct", False)]
     assert resolved["nearest_competitors"][0]["fulltext_status"] == "OK"
     assert resolved["blind_spot_dois"] == ["10.7777/recent-direct"]
     assert {row["doi"] for row in resolved["triaged_non_competing"]} == {

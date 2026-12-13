@@ -307,7 +307,7 @@ def _extract_si_links(html: str, base_url: str) -> list[str]:
     pattern = r"(?:href|content)=[\"']([^\"']+)[\"']"
     for raw in re.findall(pattern, html, re.I):
         lowered = raw.lower()
-        if any(term in lowered for term in ("suppinfo", "supporting", "supplement", "si.pdf", "supplementary")):
+        if any(term in lowered for term in ("suppinfo", "supporting", "suppl", "supplement", "si.pdf", "supplementary")):
             resolved = urljoin(base_url, unescape(raw))
             if resolved.startswith("http") and resolved not in links:
                 links.append(resolved)
@@ -463,7 +463,7 @@ class EdgeCDPBrowserFallback:
 
 
 class LiteratureFetcher:
-    """Open-access first, UCAS WebVPN second, optional existing-Edge CDP third."""
+    """Read OA/WebVPN HTML and use an isolated, strictly headless renderer as fallback."""
 
     def __init__(
         self,
@@ -817,6 +817,7 @@ class LiteratureFetcher:
         except Exception:
             pass
         return self._last_resolved_elsevier_pii
+
     def _build_public_html_candidates(
         self, doi: str, paper: PaperRecord | None = None,
     ) -> list[str]:
