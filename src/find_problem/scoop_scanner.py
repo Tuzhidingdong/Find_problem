@@ -74,22 +74,22 @@ def _core_terms(value: Any) -> list[str]:
 _BIOMEDICAL_CONTEXT_RE = re.compile(
     r"\b(?:biomed(?:ical)?|biological|biology|medicine|medical|clinical|patient|"
     r"disease|surgery|surgical|cardiology|cardiovascular|cardiac|heart|cancer|"
-    r"tumou?r|oncology|nursing|dentistry|pharmacology|therapeutic|diagnostic)\\b",
+    r"tumou?r|oncology|nursing|dentistry|pharmacology|therapeutic|diagnostic)\b",
     re.I,
 )
 _SOCIAL_SCIENCE_CONTEXT_RE = re.compile(
     r"\b(?:social sciences?|economics?|economic|finance|financial|law|legal|"
-    r"sociology|political science|public policy|management|business studies)\\b",
+    r"sociology|political science|public policy|management|business studies)\b",
     re.I,
 )
 _OUT_OF_DOMAIN_SUBJECT_RE = re.compile(
-    r"\b(?:health sciences?|medicine|social sciences?|economics?|law|nursing|dentistry)\\b",
+    r"\b(?:health sciences?|medicine|social sciences?|economics?|law|nursing|dentistry)\b",
     re.I,
 )
 _OUT_OF_DOMAIN_JOURNAL_RE = re.compile(
     r"\b(?:surgery|surgical|cardiology|cardiovascular|cardiac|heart|clinical|"
     r"medical|medicine|hospital|economics?|finance|financial|law|legal|"
-    r"social sciences?|nursing|dentistry|jmcms)\\b",
+    r"social sciences?|nursing|dentistry|jmcms)\b",
     re.I,
 )
 
