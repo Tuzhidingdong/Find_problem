@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from find_problem.dossier_renderer import render_research_dossier
-from find_problem.hypothesis_loop import init_loop, record_attempt
+from find_problem.hypothesis_loop import init_loop, record_attempt, render_final_report
 from find_problem.schemas import OpenProblem, Provenance
 
 
@@ -127,6 +127,74 @@ def test_dossier_ranks_by_topic_weighted_total(tmp_path):
     second = report.index("| 2 | OP-H-low | H-low |")
     assert first < second
     assert report.index("# Dossier 1: H-high") < report.index("# Dossier 2: H-low")
+
+
+def test_dossier_truncates_topk_and_sota_comparison_cells(tmp_path):
+    state = _state(tmp_path, "H-long-cells", 88.0)
+    details = state._attempt_details["H-long-cells"]
+    competitor = details["scoop_audit"]["nearest_competitors"][0]
+    competitor["title"] = "T" * 500
+    competitor["overlap_summary"] = "O" * 700
+    competitor["key_difference"] = "D" * 800
+    prior_work = details["proposal_narrative"]["state_of_the_art"]["prior_works"][0]
+    prior_work["title"] = "S" * 500
+    prior_work["approach"] = "A" * 400
+    prior_work["key_finding"] = "F" * 400
+    prior_work["limitation"] = "L" * 500
+
+    report = render_research_dossier([state])
+    competitor_line = next(line for line in report.splitlines() if "| 10.1234/competitor |" in line)
+    competitor_cells = [cell.strip() for cell in competitor_line.split("|")]
+    assert len(competitor_cells[2]) <= 120
+    assert len(competitor_cells[4]) <= 160
+    assert len(competitor_cells[5]) <= 180
+
+    sota_line = next(line for line in report.splitlines() if "| 10.1234/review-dossier |" in line and "operando" not in line)
+    sota_cells = [cell.strip() for cell in sota_line.split("|")]
+    assert len(sota_cells[2]) <= 120
+    assert len(sota_cells[3]) <= 160
+    assert len(sota_cells[4]) <= 180
+
+
+def _set_tie_break_fields(state, hypothesis_id, *, anti, novelty, blind_spots, screened):
+    details = state._attempt_details[hypothesis_id]
+    card = details["topic_scorecard"]
+    card["dimensions"][0]["name"] = "Novelty & Paradigm Shift"
+    card["dimensions"][0]["capped_score"] = novelty
+    card["dimensions"][1]["name"] = "Anti-Scoop Confidence"
+    card["dimensions"][1]["capped_score"] = anti
+    details["scoop_audit"]["blind_spot_dois"] = [
+        f"10.9999/blind-{index}" for index in range(blind_spots)
+    ]
+    details["scoop_audit"]["total_candidates_screened"] = screened
+
+
+def test_dossier_and_final_report_use_full_deterministic_tie_break_rule(tmp_path):
+    specifications = [
+        ("H-anti", 5, 1, 9, 1),
+        ("H-novelty", 4, 5, 0, 100),
+        ("H-few-blind", 4, 4, 0, 1),
+        ("H-more-candidates", 4, 4, 1, 100),
+        ("H-zeta", 4, 4, 1, 50),
+        ("H-alpha", 4, 4, 1, 50),
+    ]
+    states = []
+    for hypothesis_id, anti, novelty, blind_spots, screened in specifications:
+        state = _state(tmp_path, hypothesis_id, 80.0)
+        _set_tie_break_fields(
+            state, hypothesis_id, anti=anti, novelty=novelty,
+            blind_spots=blind_spots, screened=screened,
+        )
+        states.append(state)
+
+    dossier = render_research_dossier(states)
+    final_report = render_final_report(states)
+    expected = [item[0] for item in specifications]
+    for report in (dossier, final_report):
+        positions = [report.index(f"| {rank} | OP-{hypothesis_id} | {hypothesis_id} |")
+                     for rank, hypothesis_id in enumerate(expected, start=1)]
+        assert positions == sorted(positions)
+    assert "盲区更少者" in dossier
 
 
 def test_dossier_marks_missing_narrative_instead_of_fabricating(tmp_path):
