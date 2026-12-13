@@ -230,6 +230,6 @@ def test_reader_records_cloudflare_challenge_and_never_opens_a_visible_window(mo
     assert observed["launches"][0]["headless"] is True
     assert observed["launches"][0]["channel"] == "msedge"
     assert observed["goto"]["timeout"] <= 8_000
-    assert 6_000 in observed["waits"]
+    assert observed["waits"] == [6_000]
     assert reader.last_diagnostics[-1]["failure_code"] == "CLOUDFLARE_CHALLENGE"
     assert reader.last_diagnostics[-1]["http_status"] == 403

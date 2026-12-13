@@ -75,7 +75,7 @@ class _UrllibSession:
 DESKTOP_BROWSER_HEADERS: dict[str, str] = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+        "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.4402.55"
     ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7",
@@ -85,7 +85,7 @@ DESKTOP_BROWSER_HEADERS: dict[str, str] = {
     "Sec-Fetch-Mode": "navigate",
     "Sec-Fetch-Site": "none",
     "Sec-Fetch-User": "?1",
-    "Sec-CH-UA": '"Microsoft Edge";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    "Sec-CH-UA": '"Microsoft Edge";v="159", "Chromium";v="159", "Not_A Brand";v="24"',
     "Sec-CH-UA-Mobile": "?0",
     "Sec-CH-UA-Platform": '"Windows"',
 }

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 _EDGE_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+    "Chrome/159.0.0.0 Safari/537.36 Edg/159.0.4402.55"
 )
 _INIT_SCRIPT = "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
 _BLOCKED_RESOURCE_TYPES = {"image", "font", "media"}
@@ -218,24 +218,11 @@ class HeadlessHTMLReader:
                                 except Exception:
                                     title = None
 
-                                try:
-                                    page.wait_for_function(
-                                        """() => {
-                                            const root = document.querySelector(
-                                                'article, [itemprop="articleBody"], main, #body, .Body'
-                                            );
-                                            return !!root && (root.innerText || '').trim().length > 1200;
-                                        }""",
-                                        timeout=min(timeout_ms, 8_000),
-                                    )
-                                except Exception:
-                                    # Some publishers expose article text through custom DOM nodes.
-                                    pass
-
                                 html = page.content()
                                 if self._is_cloudflare_challenge(html) or (
                                     title and self._is_cloudflare_challenge(title)
                                 ):
+                                    # Detect challenge shells before spending the general DOM budget.
                                     try:
                                         page.wait_for_function(
                                             """() => {
@@ -260,6 +247,21 @@ class HeadlessHTMLReader:
                                             failure_code="CLOUDFLARE_CHALLENGE",
                                         )
                                         continue
+
+                                try:
+                                    page.wait_for_function(
+                                        """() => {
+                                            const root = document.querySelector(
+                                                'article, [itemprop="articleBody"], main, #body, .Body'
+                                            );
+                                            return !!root && (root.innerText || '').trim().length > 1200;
+                                        }""",
+                                        timeout=min(timeout_ms, 8_000),
+                                    )
+                                except Exception:
+                                    # Some publishers expose article text through custom DOM nodes.
+                                    pass
+                                html = page.content()
 
                                 if status == 403:
                                     failure_code = "HTTP_403"
