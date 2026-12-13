@@ -26,13 +26,13 @@ ARXIV_API_URL = "https://export.arxiv.org/api/query"
 
 _REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
 _NON_RESEARCH_TYPE_RE = re.compile(
-    r"(?:^|[^a-z])(?:peer[\\s_-]?review|editorial(?:[\\s_-]+material)?|"
-    r"erratum|corrigendum|correction|retraction|letter(?:[\\s_-]+to[\\s_-]+the[\\s_-]+editor)?)(?:$|[^a-z])",
+    r"(?:^|[^a-z])(?:peer[\s_-]?review|editorial(?:[\s_-]+material)?|"
+    r"erratum|corrigendum|correction|retraction|letter(?:[\s_-]+to[\s_-]+the[\s_-]+editor)?)(?:$|[^a-z])",
     re.I,
 )
 _REVIEW_ATTACHMENT_DOI_RE = re.compile(
-    r"(?:/v\\d+/(?:decision|review|response)\\d*$|"
-    r"/decision(?:\\d+)?(?:/|$)|/review\\d+$|/response\\d+$)",
+    r"(?:/v\d+/(?:decision|review|response)\d*$|"
+    r"/decision(?:\d+)?(?:/|$)|/review\d+$|/response\d+$)",
     re.I,
 )
 
