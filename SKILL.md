@@ -10,10 +10,10 @@ evidence as supportive evidence.
 
 默认参数固定如下，除非用户明确覆盖：
 - **review_years=3**：优先筛选最近三年文献。
-- 精选 **2–3 篇**权威综述；必须逐篇阅读全文、提取原文未解问题，不以搜索摘要替代。
+- 默认执行 `search --reviews-only --limit 50`，自动先走 Tier 1 / Tier 2 旗舰综述刊 ISSN 定向 Pass A，再走全库综述 Pass B；优先选择 **2–3 篇** Tier 1 / Tier 2 高相关综述。若旗舰刊召回不足，再以全库结果补齐；必须逐篇阅读全文、提取原文未解问题，不以搜索摘要替代。
 - **max_attempts=3**：每条通过最新文献核验的 UNRESOLVED 问题最多尝试三条实质不同的假设。
 - **mode** 决定验证路线：theory 优先给出可复现计算、模型/参数敏感性与基准验证；experiment 给出样品、变量、对照、表征和可量化证伪阈值；hybrid 必须将计算预测与实验对照闭环对应。
-- **scoop-scan --limit-per-query 25 --top-k 10**。
+- **scoop-scan --limit-per-query 25 --top-k 10**；四组以上机制定向查询的目标候选池为 **60–100 篇**。以唯一 DOI / 标题去重后的真实候选数为准，不得把请求条数当作实际筛查数。
 - 全程默认纯 HTTP 无头：先 OA/PMC，再使用 VpnSession 读取已配置 WebVPN Cookie 的全文 HTML。**严禁自动启动 Edge、弹出浏览器窗口、创建浏览器配置文件或要求用户处理浏览器弹窗。** 不得将 CDP/浏览器读取作为自动 fallback。
 - 最终输出固定为 **dossier** 格式，文件路径为 **reports/research_dossier.md**。
 
@@ -28,22 +28,22 @@ evidence as supportive evidence.
 | 阶段 | 进入条件与动作 | 必须落盘的产物 | 推进条件 |
 |---|---|---|---|
 | **Phase 0 — 初始化** | 执行 run init；记录主题、模式、默认参数。 | run_manifest.json；reviews/、recent/、loops/、scoop/、reports/。 | 初始化成功后执行 run status。 |
-| **Phase 1 — 权威综述与问题挖掘** | search --reviews-only → 选择 2–3 篇高相关权威综述 → fetch → extract → 每篇分别 mine-reviews。首次抓取使用 OA-only；必要时对已入选文献通过 VpnSession HTTP Cookie HTML 读取。 | search_results.json；reviews/fetch_results.json；reviews/extracted/*.json；reviews/open_problems_*.json。 | 搜索、抓取、提取和问题挖掘均完成；至少两篇综述完成逐篇提取。然后执行 run status。 |
-| **Phase 2 — 最新文献查重** | 对每条综述未解问题检索该综述发表之后的文献 → fetch → extract → 汇总最新语料 → verify-gaps。只允许充分检查后判为 UNRESOLVED 的问题进入下一阶段；SOLVED 移除，PARTIALLY_SOLVED 先缩窄残余问题，BLOCKED_ACCESS 暂停。 | recent/recent_extracted_papers.json；recent/fetch_results.json；recent/gap_report_*.json（必须是 mode=evaluation）。 | 每条问题均有可审计的评估结论及来源记录。然后执行 run status。 |
-| **Phase 3 — 假设迭代与红队查新** | 对评估通过的每条问题执行 loop init。Agent 自主生成实质不同的假设；每次提交前必须执行 scoop-scan → resolve-blindspots → loop submit，逐条保存四向反证、三项 Finalist Gates、量级/时间尺度预检、独立 Red-Team 和完整 DOI 溯源。未幸存则按状态机生成下一条不同假设，最多三次。 | loops/*.loop.json；scoop/*.scoop_audit.json；scoop/*.resolved.scoop_audit.json 及盲区解析产物。 | 每条 loop 进入 SURVIVED 或 EXHAUSTED；任何 ITERATING、证据阻断或未完成红队审计都不能被视为完成。然后执行 run status。 |
+| **Phase 1 — 权威综述与问题挖掘** | `search --reviews-only --limit 50`（默认旗舰综述优先）→ 选择 2–3 篇 Tier 1 / Tier 2 高相关综述 → fetch → extract → 每篇分别 mine-reviews。首次抓取使用 OA-only；必要时对已入选文献通过 VpnSession HTTP Cookie HTML 读取。 | search_results.json；reviews/fetch_results.json；reviews/extracted/*.json；reviews/open_problems_*.json。 | 搜索、抓取、提取和问题挖掘均完成；至少两篇综述完成逐篇提取。然后执行 run status。 |
+| **Phase 2 — 最新文献查重** | 对每条综述未解问题执行关键词检索，并对综述 DOI 及关键种子论文使用 `--snowball-doi <DOI>` 做 OpenAlex 前向施引追踪；限定综述发表之后的年份窗口。单问题目标筛查 **≥20 篇**，再 fetch → extract → 汇总最新语料 → verify-gaps。只允许充分检查后判为 UNRESOLVED 的问题进入下一阶段；SOLVED 移除，PARTIALLY_SOLVED 先缩窄残余问题，BLOCKED_ACCESS 暂停。 | recent/recent_extracted_papers.json；recent/fetch_results.json；recent/gap_report_*.json（必须是 mode=evaluation）。 | 每条问题均有可审计的评估结论及来源记录。然后执行 run status。 |
+| **Phase 3 — 假设迭代与红队查新** | 对评估通过的每条问题执行 loop init。Agent 自主生成实质不同的假设；每次提交前必须执行 scoop-scan → resolve-blindspots → loop submit，目标候选池 **≥60–100 篇**（四组以上独立检索式，每组默认最多 25 篇），并对 Top-K 竞品逐篇读取全文；逐条保存四向反证、三项 Finalist Gates、量级/时间尺度预检、独立 Red-Team 和完整 DOI 溯源。未幸存则按状态机生成下一条不同假设，最多三次。 | loops/*.loop.json；scoop/*.scoop_audit.json；scoop/*.resolved.scoop_audit.json 及盲区解析产物。 | 每条 loop 进入 SURVIVED 或 EXHAUSTED；任何 ITERATING、证据阻断或未完成红队审计都不能被视为完成。然后执行 run status。 |
 | **Phase 4 — 最终立项报告** | 所有 loop 终态后执行 find-problem run finalize --run-id <run_id>。内部复用 render_research_dossier，不重新评分、不绕过幸存门禁。 | reports/research_dossier.md；reports/research_dossier.summary.json。 | run status 返回 COMPLETED。 |
 
 **Phase 3 硬规则：每次新建 `run_id` 后，必须对该 run 中的每条假设真实执行本轮 `scoop-scan`，并将本轮生成的审计文件写入该 run 自己的 `scoop/` 目录。严禁从任何历史 run 目录复制、链接、改名或复用旧的 `scoop_audit.json`，也不得因目标文件已存在而跳过扫描；本轮扫描失败或未完成时，必须停止后续 `resolve-blindspots` / `loop submit`，不得用历史结果替代。**
 
 标准阶段命令骨架（路径以 run status 返回值为准）：
 
-    find-problem search --query "<研究主题>" --reviews-only --run-id <run_id> --output-root runs
+    find-problem search --query "<研究主题>" --reviews-only --limit 50 --run-id <run_id> --output-root runs
     find-problem fetch --manifest runs/<run_id>/reviews/review_fetch_manifest.json --output-dir runs/<run_id>/reviews --oa-only
     find-problem fetch --manifest runs/<run_id>/reviews/review_vpn_html_fallback_manifest.json --output-dir runs/<run_id>/reviews
     find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/reviews/extracted
     find-problem mine-reviews --extracted-paper runs/<run_id>/reviews/extracted/<文献>.json --review-year <年份> --output runs/<run_id>/reviews/open_problems_<文献>.json
 
-    find-problem search --query "<问题检索式>" --year-from <综述发表年+1> --year-to <当前年> --run-id <problem_id> --output-root runs/<run_id>/recent/searches
+    find-problem search --query "<问题检索式>" --year-from <综述发表年+1> --year-to <当前年> --snowball-doi <综述DOI> --limit 100 --run-id <problem_id> --output-root runs/<run_id>/recent/searches
     find-problem fetch --manifest runs/<run_id>/recent/recent_fetch_manifest.json --output-dir runs/<run_id>/recent --oa-only
     find-problem fetch --manifest runs/<run_id>/recent/recent_vpn_html_fallback_manifest.json --output-dir runs/<run_id>/recent
     find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/recent/extracted

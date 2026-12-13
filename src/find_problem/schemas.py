@@ -83,6 +83,9 @@ class PaperRecord:
     source: str = NOT_REPORTED
     is_preprint: bool = False
     subject_areas: list[str] | str = NOT_REPORTED
+    cited_by_count: int | None = None
+    venue_tier: str = "UNRANKED"
+    publisher: str = NOT_REPORTED
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -290,6 +293,8 @@ class ScoopAuditSummary:
     triaged_non_competing: list[dict[str, Any]] = field(default_factory=list)
     target_system: str = ""
     mechanism: str = ""
+    fulltext_read_count: int = 0
+    high_impact_candidates_count: int = 0
 
     def __post_init__(self) -> None:
         _require_non_empty_text(self.hypothesis_id, "ScoopAuditSummary.hypothesis_id")
@@ -297,7 +302,10 @@ class ScoopAuditSummary:
             isinstance(item, str) and item.strip() for item in self.queries_executed
         ):
             raise TypeError("ScoopAuditSummary.queries_executed must contain non-empty query strings")
-        for name in ("total_candidates_screened", "preprint_candidates_screened"):
+        for name in (
+            "total_candidates_screened", "preprint_candidates_screened",
+            "fulltext_read_count", "high_impact_candidates_count",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"ScoopAuditSummary.{name} must be a non-negative integer")
@@ -352,6 +360,8 @@ class ScoopAuditSummary:
             triaged_non_competing=list(data.get("triaged_non_competing", [])),
             target_system=str(data.get("target_system", "")),
             mechanism=str(data.get("mechanism", "")),
+            fulltext_read_count=int(data.get("fulltext_read_count", 0)),
+            high_impact_candidates_count=int(data.get("high_impact_candidates_count", 0)),
         )
 
 

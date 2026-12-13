@@ -7,6 +7,18 @@ search:
   require_doi_when_available: true
   preserve_access_status: true
 
+# Built-in Tier 1/Tier 2 review venues and DOI publisher prefixes are provided by
+# find_problem.venue_registry. Add local journals here; do not put credentials in this file.
+venue_registry:
+  journals:
+    # Example extension (remove or replace with a venue relevant to your field):
+    # - name: "Journal of Example Research"
+    #   issns: ["1234-5678", "2345-6789"]
+    #   tier: TIER2_HIGH_IMPACT
+    #   aliases: ["J. Example Res."]
+  publishers:
+    # Example publisher extension: example: ["10.9999/"]
+
 sources:
   crossref:
     enabled: true

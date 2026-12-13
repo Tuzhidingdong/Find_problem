@@ -396,6 +396,11 @@ def run_scoop_scan(
                 record, fulltext_fetcher, out_dir / stem, cdp_html=cdp_html,
             )
         competitor["fulltext_status"] = status
+        competitor["fulltext_read"] = bool(status == "OK" and full_text.strip())
+        if record is not None:
+            competitor["venue_tier"] = record.venue_tier
+            competitor["publisher"] = record.publisher
+            competitor["cited_by_count"] = record.cited_by_count
         if status == "OK" and full_text:
             terms = set(_tokens(full_text))
             mechanism_overlap = sorted(mechanism_terms & terms)
@@ -417,12 +422,21 @@ def run_scoop_scan(
                 blind_spots.append(doi)
         competitor.pop("_record_key", None)
     preprint_count = sum(1 for record in candidates if record.is_preprint)
+    fulltext_read_count = sum(1 for row in competitors if row.get("fulltext_read") is True)
+    high_impact_count = sum(
+        1 for record in candidates
+        if record.venue_tier in {"TIER1_FLAGSHIP", "TIER2_HIGH_IMPACT"}
+    )
+    readable_coverage = not competitors or fulltext_read_count / len(competitors) >= 0.80
     return ScoopAuditSummary(
         hypothesis_id=hypothesis_id, queries_executed=queries,
         total_candidates_screened=len(candidates), preprint_candidates_screened=preprint_count,
         nearest_competitors=competitors, blind_spot_dois=list(dict.fromkeys(blind_spots)),
-        coverage_sufficient=len(candidates) >= 30 and len(queries) >= 4,
+        coverage_sufficient=(len(candidates) >= 30 and len(queries) >= 4
+                             and readable_coverage and not blind_spots),
         target_system=target_system, mechanism=mechanism,
+        fulltext_read_count=fulltext_read_count,
+        high_impact_candidates_count=high_impact_count,
     )
 
 
@@ -528,6 +542,7 @@ def resolve_blindspots(
                 cdp_html=True,
             )
             competitor["fulltext_status"] = status
+            competitor["fulltext_read"] = bool(status == "OK" and full_text.strip())
             if status == "OK" and full_text.strip():
                 remaining.remove(doi)
                 resolved_by_cdp.append(doi)
@@ -573,6 +588,12 @@ def resolve_blindspots(
 
     audit["blind_spot_dois"] = remaining
     audit["triaged_non_competing"] = existing_triaged
+    audit["fulltext_read_count"] = sum(
+        1 for row in competitors
+        if row.get("fulltext_read") is True or (
+            "fulltext_read" not in row and row.get("fulltext_status") == "OK"
+        )
+    )
     audit["cdp_html_resolved_dois"] = list(dict.fromkeys(
         [*audit.get("cdp_html_resolved_dois", []), *resolved_by_cdp]
     ))

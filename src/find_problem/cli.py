@@ -73,6 +73,16 @@ def _search(args: argparse.Namespace) -> int:
             search_options["reviews_only"] = True
         if not bool(getattr(args, "include_preprints", True)):
             search_options["include_preprints"] = False
+        if getattr(args, "publishers", None):
+            search_options["publishers"] = [
+                value.strip() for value in str(args.publishers).split(",") if value.strip()
+            ]
+        if getattr(args, "snowball_doi", None):
+            search_options["snowball_dois"] = list(args.snowball_doi)
+        if bool(getattr(args, "reviews_only", False)):
+            search_options["flagship_reviews_first"] = not bool(
+                getattr(args, "no_flagship_reviews_first", False)
+            )
         records = engine.search(args.query, **search_options)
         result_path = Path(args.output_root) / run_id / "search_results.json"
         print(json.dumps({
@@ -1218,10 +1228,22 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     search.add_argument("--year-from", type=int)
     search.add_argument("--year-to", type=int)
     search.add_argument("--journal")
+    search.add_argument(
+        "--publishers",
+        help="comma-separated publisher keys (acs,rsc,elsevier,nature,wiley,springer,...) to filter",
+    )
+    search.add_argument(
+        "--snowball-doi", action="append", default=[],
+        help="seed DOI for OpenAlex forward-citation snowball; repeat for multiple seeds",
+    )
     search.add_argument("--run-id")
     search.add_argument("--output-root", default="runs")
     search.add_argument("--reviews-only", action="store_true",
-                         help="restrict results to review/perspective/outlook-style publications")
+                         help="restrict results to review/perspective/outlook-style publications; flagship ISSN pass runs first")
+    search.add_argument(
+        "--no-flagship-reviews-first", action="store_true",
+        help="disable the Tier 1/Tier 2 ISSN-first pass when --reviews-only is enabled",
+    )
     search.add_argument("--include-preprints", dest="include_preprints", action="store_true", default=True,
                         help="include arXiv and Crossref posted-content preprints (default)")
     search.add_argument("--no-include-preprints", dest="include_preprints", action="store_false",

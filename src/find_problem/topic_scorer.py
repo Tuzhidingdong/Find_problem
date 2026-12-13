@@ -190,6 +190,23 @@ def score_topic(
                         "Top-K competitor full-text blind spots remain: "
                         + ", ".join(map(str, blind_spots))
                     )
+                competitors = scoop_audit.get("nearest_competitors")
+                if isinstance(competitors, list) and competitors:
+                    try:
+                        read_count = int(scoop_audit.get("fulltext_read_count", sum(
+                            1 for item in competitors
+                            if isinstance(item, Mapping) and item.get("fulltext_read") is True
+                        )))
+                    except (TypeError, ValueError):
+                        read_count = 0
+                    total_top_k = len(competitors)
+                    if read_count < 0:
+                        read_count = 0
+                    read_count = min(read_count, total_top_k)
+                    if read_count / total_top_k < 0.80:
+                        scoop_reasons.append(
+                            f"Top-K full-text readability below 80%: 可读率不足 {read_count}/{total_top_k}。"
+                        )
             if scoop_reasons:
                 reason = "Anti-Scoop Confidence capped at 2: " + "; ".join(scoop_reasons) + "."
                 capped_score = min(capped_score, 2)

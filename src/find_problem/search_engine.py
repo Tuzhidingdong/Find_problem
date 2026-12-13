@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .schemas import NOT_REPORTED, PaperRecord
+from .venue_registry import TIER_WEIGHTS, VenueRegistry
 from .vpn_session import create_http_session
 
 
@@ -159,6 +160,7 @@ class SearchEngine:
         self.run_root = Path(run_root)
         self.timeout = timeout
         self.last_errors: dict[str, str] = {}
+        self.venue_registry = VenueRegistry(self.config)
 
     def _get_json(self, provider: str, url: str, params: Mapping[str, Any],
                   headers: Mapping[str, str] | None = None) -> Any:
@@ -167,8 +169,60 @@ class SearchEngine:
             raise RuntimeError(f"HTTP {response.status_code}")
         return response.json()
 
-    def _openalex(self, query: str, year_from: int | None,
-                  year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
+    def _openalex_record(self, item: Mapping[str, Any]) -> PaperRecord | None:
+        doi = normalize_doi(item.get("doi"))
+        if _is_non_research_record((item.get("type"), item.get("type_crossref")), doi):
+            return None
+        title = _as_text(item.get("title"))
+        if title == NOT_REPORTED:
+            return None
+        authors = []
+        for authorship in item.get("authorships") or []:
+            author = (authorship.get("author") or {}).get("display_name")
+            if author:
+                authors.append(str(author))
+        urls = []
+        for location in item.get("locations") or []:
+            source = location.get("source") or {}
+            for candidate in (
+                location.get("pdf_url"), location.get("landing_page_url"), source.get("url")
+            ):
+                if isinstance(candidate, str) and candidate.startswith("http") and candidate not in urls:
+                    urls.append(candidate)
+        best = item.get("best_oa_location") or {}
+        pdf = best.get("pdf_url") or NOT_REPORTED
+        primary_location = item.get("primary_location") or {}
+        primary_source = primary_location.get("source") or {}
+        primary_topic = item.get("primary_topic") or {}
+        subject_areas = _list_or_not_reported([
+            topic_part.get("display_name")
+            for topic_part in (primary_topic.get("domain"), primary_topic.get("field"))
+            if isinstance(topic_part, Mapping)
+            and isinstance(topic_part.get("display_name"), str)
+            and topic_part.get("display_name").strip()
+        ])
+        journal = _as_text(primary_source.get("display_name"))
+        publisher = self.venue_registry.publisher_for(
+            doi, _as_text(primary_source.get("host_organization_name"))
+        )
+        raw_cited = item.get("cited_by_count")
+        cited = raw_cited if isinstance(raw_cited, int) and not isinstance(raw_cited, bool) else None
+        is_preprint = str(item.get("type") or "").casefold() in {"preprint", "posted-content"}
+        return PaperRecord(
+            doi=doi or NOT_REPORTED, title=title, authors=_list_or_not_reported(authors),
+            journal=journal, year=_year(item.get("publication_year")),
+            abstract=_openalex_abstract(item.get("abstract_inverted_index")),
+            urls=_list_or_not_reported(urls), open_access_pdf=pdf, source="OpenAlex",
+            subject_areas=subject_areas, cited_by_count=cited,
+            venue_tier=self.venue_registry.venue_tier(journal, is_preprint=is_preprint),
+            publisher=publisher,
+        )
+
+    def _openalex(
+        self, query: str, year_from: int | None, year_to: int | None, limit: int,
+        reviews_only: bool = False, *, source_issns: list[str] | None = None,
+        publisher_prefixes: list[str] | None = None, selected_publishers: list[str] | None = None,
+    ) -> list[PaperRecord]:
         filters = []
         if reviews_only:
             filters.append("type:review")
@@ -176,7 +230,12 @@ class SearchEngine:
             filters.append(f"from_publication_date:{int(year_from)}-01-01")
         if year_to is not None:
             filters.append(f"to_publication_date:{int(year_to)}-12-31")
-        params: dict[str, Any] = {"search": query, "per-page": min(limit, 200), "sort": "relevance_score:desc"}
+        if source_issns:
+            filters.append("primary_location.source.issn:" + "|".join(source_issns))
+        params: dict[str, Any] = {
+            "search": query, "per-page": min(25 if limit > 25 else limit, 200),
+            "sort": "relevance_score:desc", "cursor": "*",
+        }
         if filters:
             params["filter"] = ",".join(filters)
         mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
@@ -186,120 +245,206 @@ class SearchEngine:
         api_key = self.config.get("openalex_api_key") or os.getenv("OPENALEX_API_KEY")
         if api_key:
             params["api_key"] = api_key
-        data = self._get_json("OpenAlex", OPENALEX_URL, params)
-        records = []
-        for item in data.get("results", []) if isinstance(data, dict) else []:
-            doi = normalize_doi(item.get("doi"))
-            if _is_non_research_record(
-                (item.get("type"), item.get("type_crossref")), doi
-            ):
-                continue
-            title = _as_text(item.get("title"))
-            if title == NOT_REPORTED:
-                continue
-            authors = []
-            for authorship in item.get("authorships") or []:
-                author = (authorship.get("author") or {}).get("display_name")
-                if author:
-                    authors.append(str(author))
-            urls = []
-            locations = item.get("locations") or []
-            for location in locations:
-                source = location.get("source") or {}
-                for candidate in (location.get("pdf_url"), location.get("landing_page_url"),
-                                  source.get("url")):
-                    if isinstance(candidate, str) and candidate.startswith("http") and candidate not in urls:
-                        urls.append(candidate)
-            best = item.get("best_oa_location") or {}
-            pdf = best.get("pdf_url") or NOT_REPORTED
-            primary_location = item.get("primary_location") or {}
-            primary_source = primary_location.get("source") or {}
-            primary_topic = item.get("primary_topic") or {}
-            subject_areas = _list_or_not_reported([
-                topic_part.get("display_name")
-                for topic_part in (primary_topic.get("domain"), primary_topic.get("field"))
-                if isinstance(topic_part, Mapping)
-                and isinstance(topic_part.get("display_name"), str)
-                and topic_part.get("display_name").strip()
-            ])
-            records.append(PaperRecord(
-                doi=doi or NOT_REPORTED, title=title, authors=_list_or_not_reported(authors),
-                journal=_as_text(primary_source.get("display_name")),
-                year=_year(item.get("publication_year")), abstract=_openalex_abstract(item.get("abstract_inverted_index")),
-                urls=_list_or_not_reported(urls), open_access_pdf=pdf, source="OpenAlex",
-                subject_areas=subject_areas,
-            ))
+        records: list[PaperRecord] = []
+        cursor = "*"
+        while len(records) < limit:
+            params["cursor"] = cursor
+            data = self._get_json("OpenAlex", OPENALEX_URL, params)
+            page = data.get("results", []) if isinstance(data, dict) else []
+            for item in page:
+                if reviews_only and not _is_review_like((item.get("type"), item.get("type_crossref")),
+                                                        _as_text(item.get("title"))):
+                    continue
+                record = self._openalex_record(item)
+                if record is None:
+                    continue
+                if publisher_prefixes and not self.venue_registry.publisher_matches(
+                    record.doi, record.publisher, selected_publishers or [], publisher_prefixes
+                ):
+                    continue
+                records.append(record)
+                if len(records) >= limit:
+                    break
+            next_cursor = ((data.get("meta") or {}).get("next_cursor")
+                           if isinstance(data, dict) else None)
+            if not page or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
         return records
 
-    def _crossref(self, query: str, year_from: int | None,
-                  year_to: int | None, limit: int, reviews_only: bool = False,
-                  preprints_only: bool = False) -> list[PaperRecord]:
-        filters = []
-        if year_from is not None:
-            filters.append(f"from-pub-date:{int(year_from)}")
-        if year_to is not None:
-            filters.append(f"until-pub-date:{int(year_to)}")
-        if preprints_only:
-            filters.append("type:posted-content")
-        params: dict[str, Any] = {"query.bibliographic": query, "rows": min(limit, 1000)}
-        if filters:
-            params["filter"] = ",".join(filters)
-        data = self._get_json("Crossref", CROSSREF_URL, params)
-        records = []
-        for item in (data.get("message") or {}).get("items", []):
-            title = _as_text((item.get("title") or [None])[0])
-            if title == NOT_REPORTED:
-                continue
-            if reviews_only and not _is_review_like(item.get("type"), title):
-                continue
-            raw_doi = normalize_doi(item.get("DOI"))
-            if _is_non_research_record(item.get("type"), raw_doi):
-                continue
-            is_preprint = str(item.get("type") or "").lower() == "posted-content"
-            publisher = _as_text(item.get("publisher"))
-            venue = _as_text((item.get("container-title") or [None])[0])
-            institution = item.get("institution")
-            if isinstance(institution, list) and institution:
-                institution = institution[0]
-            if isinstance(institution, Mapping):
-                institution = institution.get("name")
-            institution_name = _as_text(institution)
-            preprint_source = next(
-                (value for value in (venue, institution_name, publisher) if value != NOT_REPORTED),
-                "posted-content",
-            )
-            source_name = "Crossref"
-            if is_preprint:
-                source_name = "Crossref:" + preprint_source
-            authors = []
-            for author in item.get("author") or []:
-                name = " ".join(str(author.get(k, "")).strip() for k in ("given", "family")).strip()
-                if name:
-                    authors.append(name)
-            links = []
-            pdf = NOT_REPORTED
-            for link in item.get("link") or []:
-                url = link.get("URL")
-                if isinstance(url, str) and url.startswith("http"):
-                    links.append(url)
-                    if "pdf" in str(link.get("content-type", "")).lower() and pdf == NOT_REPORTED:
-                        pdf = url
-            pub_date = item.get("published-print") or item.get("published-online") or item.get("created") or {}
-            records.append(PaperRecord(
-                doi=raw_doi or NOT_REPORTED, title=title,
-                authors=_list_or_not_reported(authors),
-                journal=_as_text((item.get("container-title") or [None])[0]),
-                year=_year(pub_date.get("date-parts", [[None]])[0]),
-                abstract=_as_text(item.get("abstract")), urls=_list_or_not_reported(links),
-                open_access_pdf=pdf, source=source_name, is_preprint=is_preprint,
-                subject_areas=_list_or_not_reported([
-                    _as_text(subject) for subject in (item.get("subject") or [])
-                    if isinstance(subject, str) and subject.strip()
-                ]),
-            ))
-        return records
+    def _crossref(
+        self, query: str, year_from: int | None, year_to: int | None, limit: int,
+        reviews_only: bool = False, preprints_only: bool = False, *,
+        issns: list[str] | None = None, publisher_prefixes: list[str] | None = None,
+        selected_publishers: list[str] | None = None,
+    ) -> list[PaperRecord]:
+        issn_values: list[str | None] = list(issns or [None])
+        prefix_values: list[str | None] = list(publisher_prefixes or [None])
+        combinations = [(issn, prefix) for issn in issn_values for prefix in prefix_values]
+        per_combination = max(1, (limit + len(combinations) - 1) // len(combinations))
+        page_size = min(25 if per_combination > 25 else per_combination, 1000)
+        all_records: list[PaperRecord] = []
+        for issn, prefix in combinations:
+            filters = []
+            if year_from is not None:
+                filters.append(f"from-pub-date:{int(year_from)}")
+            if year_to is not None:
+                filters.append(f"until-pub-date:{int(year_to)}")
+            if preprints_only:
+                filters.append("type:posted-content")
+            if issn:
+                filters.append(f"issn:{issn}")
+            if prefix:
+                filters.append(f"prefix:{prefix.rstrip('/')}")
+            params: dict[str, Any] = {
+                "query.bibliographic": query, "rows": page_size, "cursor": "*",
+            }
+            if filters:
+                params["filter"] = ",".join(filters)
+            local: list[PaperRecord] = []
+            cursor = "*"
+            while len(local) < per_combination:
+                params["cursor"] = cursor
+                data = self._get_json("Crossref", CROSSREF_URL, params)
+                message = (data.get("message") or {}) if isinstance(data, dict) else {}
+                items = message.get("items", [])
+                for item in items:
+                    title = _as_text((item.get("title") or [None])[0])
+                    if title == NOT_REPORTED:
+                        continue
+                    if reviews_only and not _is_review_like(item.get("type"), title):
+                        continue
+                    raw_doi = normalize_doi(item.get("DOI"))
+                    if _is_non_research_record(item.get("type"), raw_doi):
+                        continue
+                    is_preprint = str(item.get("type") or "").casefold() == "posted-content"
+                    raw_publisher = _as_text(item.get("publisher"))
+                    venue = _as_text((item.get("container-title") or [None])[0])
+                    institution = item.get("institution")
+                    if isinstance(institution, list) and institution:
+                        institution = institution[0]
+                    if isinstance(institution, Mapping):
+                        institution = institution.get("name")
+                    institution_name = _as_text(institution)
+                    preprint_source = next(
+                        (value for value in (venue, institution_name, raw_publisher)
+                         if value != NOT_REPORTED), "posted-content",
+                    )
+                    source_name = "Crossref:" + preprint_source if is_preprint else "Crossref"
+                    authors = []
+                    for author in item.get("author") or []:
+                        name = " ".join(
+                            str(author.get(key, "")).strip() for key in ("given", "family")
+                        ).strip()
+                        if name:
+                            authors.append(name)
+                    links = []
+                    pdf = NOT_REPORTED
+                    for link in item.get("link") or []:
+                        url = link.get("URL")
+                        if isinstance(url, str) and url.startswith("http"):
+                            links.append(url)
+                            if "pdf" in str(link.get("content-type", "")).lower() and pdf == NOT_REPORTED:
+                                pdf = url
+                    pub_date = (
+                        item.get("published-print") or item.get("published-online")
+                        or item.get("created") or {}
+                    )
+                    publisher = self.venue_registry.publisher_for(raw_doi, raw_publisher)
+                    record = PaperRecord(
+                        doi=raw_doi or NOT_REPORTED, title=title,
+                        authors=_list_or_not_reported(authors), journal=venue,
+                        year=_year(pub_date.get("date-parts", [[None]])[0]),
+                        abstract=_as_text(item.get("abstract")), urls=_list_or_not_reported(links),
+                        open_access_pdf=pdf, source=source_name, is_preprint=is_preprint,
+                        subject_areas=_list_or_not_reported([
+                            _as_text(subject) for subject in (item.get("subject") or [])
+                            if isinstance(subject, str) and subject.strip()
+                        ]),
+                        cited_by_count=(
+                            item.get("is-referenced-by-count")
+                            if isinstance(item.get("is-referenced-by-count"), int)
+                            and not isinstance(item.get("is-referenced-by-count"), bool)
+                            else None
+                        ),
+                        venue_tier=self.venue_registry.venue_tier(venue, is_preprint=is_preprint),
+                        publisher=publisher,
+                    )
+                    if publisher_prefixes and not self.venue_registry.publisher_matches(
+                        record.doi, record.publisher, selected_publishers or [], publisher_prefixes
+                    ):
+                        continue
+                    local.append(record)
+                    if len(local) >= per_combination:
+                        break
+                next_cursor = message.get("next-cursor")
+                if not items or not next_cursor or next_cursor == cursor:
+                    break
+                cursor = next_cursor
+            all_records.extend(local)
+            if len(all_records) >= limit:
+                break
+        return self._merge_records(all_records)[:limit]
 
-    def _pubmed(self, query: str, year_from: int | None,
+    def _openalex_citing(
+        self, seed_dois: list[str], *, year_from: int | None = None,
+        year_to: int | None = None, limit: int = 100,
+        publisher_prefixes: list[str] | None = None,
+        selected_publishers: list[str] | None = None,
+    ) -> list[PaperRecord]:
+        """Return forward-citing works for DOI seeds using the OpenAlex cites filter."""
+        records: list[PaperRecord] = []
+        seed_keys = {normalize_doi(value) for value in seed_dois}
+        for seed in seed_dois:
+            doi = normalize_doi(seed)
+            if not doi or len(records) >= limit:
+                continue
+            try:
+                work = self._get_json(
+                    "OpenAlex", OPENALEX_URL + "/https://doi.org/" + doi, {}
+                )
+            except Exception:
+                continue
+            work_id = str(work.get("id") or "").rsplit("/", 1)[-1]
+            if not work_id:
+                continue
+            filters = [f"cites:{work_id}"]
+            if year_from is not None:
+                filters.append(f"from_publication_date:{int(year_from)}-01-01")
+            if year_to is not None:
+                filters.append(f"to_publication_date:{int(year_to)}-12-31")
+            cursor = "*"
+            while len(records) < limit:
+                params: dict[str, Any] = {
+                    "filter": ",".join(filters), "per-page": min(25, limit - len(records)),
+                    "cursor": cursor, "sort": "relevance_score:desc",
+                }
+                mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
+                          or os.getenv("FIND_PROBLEM_CONTACT_EMAIL"))
+                if mailto:
+                    params["mailto"] = mailto
+                data = self._get_json("OpenAlex", OPENALEX_URL, params)
+                page = data.get("results", []) if isinstance(data, dict) else []
+                for item in page:
+                    record = self._openalex_record(item)
+                    if record is None or normalize_doi(record.doi) in seed_keys:
+                        continue
+                    if publisher_prefixes and not self.venue_registry.publisher_matches(
+                        record.doi, record.publisher, selected_publishers or [], publisher_prefixes
+                    ):
+                        continue
+                    record.source = "OpenAlex:snowball"
+                    records.append(record)
+                    if len(records) >= limit:
+                        break
+                next_cursor = ((data.get("meta") or {}).get("next_cursor")
+                               if isinstance(data, dict) else None)
+                if not page or not next_cursor or next_cursor == cursor:
+                    break
+                cursor = next_cursor
+        return self._merge_records(records)[:limit]
+
+    def _pubmed(    def _pubmed(self, query: str, year_from: int | None,
                 year_to: int | None, limit: int, reviews_only: bool = False) -> list[PaperRecord]:
         terms = [f"({query})"]
         if reviews_only:
@@ -487,7 +632,7 @@ class SearchEngine:
             else:
                 current = merged[index]
                 for field in ("doi", "title", "authors", "journal", "year", "abstract",
-                              "urls", "open_access_pdf", "si_urls", "subject_areas"):
+                              "urls", "open_access_pdf", "si_urls", "subject_areas", "publisher"):
                     old_value, new_value = getattr(current, field), getattr(incoming, field)
                     if not _has_value(old_value) and _has_value(new_value):
                         setattr(current, field, new_value)
@@ -499,6 +644,10 @@ class SearchEngine:
                 ))
                 current.source = ";".join(sources) if sources else NOT_REPORTED
                 current.is_preprint = bool(current.is_preprint or incoming.is_preprint)
+                if incoming.cited_by_count is not None:
+                    current.cited_by_count = max(current.cited_by_count or 0, incoming.cited_by_count)
+                if TIER_WEIGHTS.get(incoming.venue_tier, 0) > TIER_WEIGHTS.get(current.venue_tier, 0):
+                    current.venue_tier = incoming.venue_tier
             final_doi = normalize_doi(merged[index].doi)
             final_title = normalize_title(merged[index].title)
             if final_doi:
@@ -524,8 +673,11 @@ class SearchEngine:
         reviews_only: bool = False,
         include_preprints: bool = True,
         exclude_biomedical_providers: bool = False,
+        flagship_reviews_first: bool = True,
+        publishers: list[str] | None = None,
+        snowball_dois: list[str] | None = None,
     ) -> list[PaperRecord]:
-        """Search all enabled metadata APIs, deduplicate, and save runs/<run_id>/search_results.json."""
+        """Search flagship review venues first, then broaden recall and rank by evidence quality."""
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
         if max_results < 1:
@@ -535,38 +687,95 @@ class SearchEngine:
         run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         if Path(run_id).name != run_id or "/" in run_id or "\\" in run_id or run_id in (".", ".."):
             raise ValueError("run_id must be a single safe path component")
-        providers = [
-            ("OpenAlex", lambda: self._openalex(query, year_from, year_to, max_results, reviews_only)),
-            ("Crossref", lambda: self._crossref(query, year_from, year_to, max_results, reviews_only)),
-        ]
-        if not exclude_biomedical_providers:
-            providers.extend([
-                ("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only)),
-                ("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only)),
-            ])
-        if include_preprints:
-            providers.extend([
-                ("CrossrefPreprints", lambda: self._crossref(
-                    query, year_from, year_to, max_results, reviews_only, preprints_only=True
-                )),
-                ("arXiv", lambda: self._arxiv(query, max_results)),
-            ])
-        if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
-            providers.append(("SemanticScholar", lambda: (
-                [record for record in self._semantic_scholar(query, max_results)
-                 if _is_review_like(None, record.title)] if reviews_only
-                else self._semantic_scholar(query, max_results)
-            )))
-        raw_records: list[PaperRecord] = []
+        selected_publishers, publisher_prefixes = self.venue_registry.resolve_publishers(publishers)
         self.last_errors = {}
-        for name, provider in providers:
+        raw_records: list[PaperRecord] = []
+        provider_names: list[str] = []
+
+        def run_provider(name: str, callback: Any) -> None:
+            provider_names.append(name)
             try:
-                raw_records.extend(provider())
+                raw_records.extend(callback())
             except Exception as exc:
                 self.last_errors[name] = type(exc).__name__ + ": " + str(exc)[:300]
+
+        # Pass A: narrow, high-authority review venues. OpenAlex accepts an OR-set of
+        # source ISSNs; Crossref is queried with one ISSN filter per journal.
+        if reviews_only and flagship_reviews_first:
+            issns = self.venue_registry.issns_for_tiers()
+            if issns:
+                run_provider(
+                    "OpenAlex:flagship-ISSN",
+                    lambda: self._openalex(
+                        query, year_from, year_to, max_results, True,
+                        source_issns=issns, publisher_prefixes=publisher_prefixes,
+                        selected_publishers=selected_publishers,
+                    ),
+                )
+                run_provider(
+                    "Crossref:flagship-ISSN",
+                    lambda: self._crossref(
+                        query, year_from, year_to, max_results, True,
+                        issns=issns, publisher_prefixes=publisher_prefixes,
+                        selected_publishers=selected_publishers,
+                    ),
+                )
+
+        # Pass B: broad metadata recall, retaining review-only semantics when requested.
+        run_provider(
+            "OpenAlex",
+            lambda: self._openalex(
+                query, year_from, year_to, max_results, reviews_only,
+                publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+            ),
+        )
+        run_provider(
+            "Crossref",
+            lambda: self._crossref(
+                query, year_from, year_to, max_results, reviews_only,
+                publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+            ),
+        )
+        if not exclude_biomedical_providers:
+            run_provider("PubMed", lambda: self._pubmed(query, year_from, year_to, max_results, reviews_only))
+            run_provider("EuropePMC", lambda: self._europe_pmc(query, year_from, year_to, max_results, reviews_only))
+        if include_preprints:
+            run_provider(
+                "CrossrefPreprints",
+                lambda: self._crossref(
+                    query, year_from, year_to, max_results, reviews_only, preprints_only=True,
+                    publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+                ),
+            )
+            run_provider("arXiv", lambda: self._arxiv(query, max_results))
+        if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
+            run_provider(
+                "SemanticScholar",
+                lambda: (
+                    [record for record in self._semantic_scholar(query, max_results)
+                     if _is_review_like(None, record.title)]
+                    if reviews_only else self._semantic_scholar(query, max_results)
+                ),
+            )
+        if snowball_dois:
+            run_provider(
+                "OpenAlex:snowball",
+                lambda: self._openalex_citing(
+                    snowball_dois, year_from=year_from, year_to=year_to, limit=max_results,
+                    publisher_prefixes=publisher_prefixes, selected_publishers=selected_publishers,
+                ),
+            )
+
         records = self._merge_records(raw_records)
+        for record in records:
+            inferred_tier = self.venue_registry.venue_tier(record.journal, is_preprint=record.is_preprint)
+            if TIER_WEIGHTS.get(inferred_tier, 0) > TIER_WEIGHTS.get(record.venue_tier, 0):
+                record.venue_tier = inferred_tier
+            if record.publisher == NOT_REPORTED:
+                record.publisher = self.venue_registry.publisher_for(record.doi)
+
         journal_norm = normalize_title(journal) if journal else ""
-        filtered = []
+        filtered: list[PaperRecord] = []
         for record in records:
             if year_from is not None or year_to is not None:
                 if not isinstance(record.year, int):
@@ -577,7 +786,33 @@ class SearchEngine:
                     continue
             if journal_norm and not record.is_preprint and journal_norm not in normalize_title(record.journal):
                 continue
+            if selected_publishers and not self.venue_registry.publisher_matches(
+                record.doi, record.publisher, selected_publishers, publisher_prefixes
+            ):
+                continue
+            if reviews_only and not record.is_preprint and not _is_review_like(None, record.title):
+                # Venue-directed metadata can mark publication type as review even where
+                # provider titles omit the word; the venue pass itself is trusted only
+                # for the journal identity, not as a substitute for review article metadata.
+                if record.venue_tier not in { "TIER1_FLAGSHIP", "TIER2_HIGH_IMPACT" }:
+                    continue
             filtered.append(record)
+
+        query_terms = set(re.findall(r"[a-z0-9]+", query.casefold()))
+        current_year = date.today().year
+
+        def rank_key(record: PaperRecord) -> tuple[float, float, float, int]:
+            tier_weight = float(TIER_WEIGHTS.get(record.venue_tier, 0))
+            citations_per_year = 0.0
+            if record.cited_by_count is not None and isinstance(record.year, int):
+                citations_per_year = record.cited_by_count / max(1, current_year - record.year + 1)
+            title_abstract = " ".join((record.title or "", record.abstract or "")).casefold()
+            text_terms = set(re.findall(r"[a-z0-9]+", title_abstract))
+            relevance = len(query_terms & text_terms) / max(1, len(query_terms))
+            year_value = record.year if isinstance(record.year, int) else 0
+            return tier_weight, citations_per_year, relevance, year_value
+
+        filtered.sort(key=rank_key, reverse=True)
         filtered = filtered[:max_results]
         root = Path(output_root) if output_root is not None else self.run_root
         run_dir = root / run_id
@@ -585,10 +820,14 @@ class SearchEngine:
         payload = {
             "run_id": run_id,
             "query": query,
-            "filters": {"year_from": year_from, "year_to": year_to, "journal": journal,
-                        "reviews_only": reviews_only, "include_preprints": include_preprints,
-                        "exclude_biomedical_providers": exclude_biomedical_providers},
-            "providers": [name for name, _ in providers],
+            "filters": {
+                "year_from": year_from, "year_to": year_to, "journal": journal,
+                "reviews_only": reviews_only, "include_preprints": include_preprints,
+                "exclude_biomedical_providers": exclude_biomedical_providers,
+                "flagship_reviews_first": flagship_reviews_first,
+                "publishers": selected_publishers, "snowball_dois": snowball_dois or [],
+            },
+            "providers": provider_names,
             "provider_errors": self.last_errors,
             "result_count": len(filtered),
             "results": [paper.to_dict() for paper in filtered],
@@ -612,6 +851,7 @@ class SearchEngine:
         with history_path.open("a", encoding="utf-8", newline="\n") as history_file:
             history_file.write(json.dumps(history_record, ensure_ascii=False) + "\n")
         return filtered
+
 
 
 def search_papers(query: str, **kwargs: Any) -> list[PaperRecord]:
