@@ -499,14 +499,17 @@ def _verify_gaps(args: argparse.Namespace) -> int:
         )
         if Path(run_id).name != run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
             raise ValueError("--run-id must be a single safe path component")
-        run_dir = Path("runs") / run_id
+        run_root = Path(getattr(args, "output_root", "runs")).expanduser() / run_id
+        # Standard workflow runs keep the recent corpus under recent/; retain the
+        # original flat layout as a backward-compatible fallback.
+        artifact_dir = run_root / "recent" if (run_root / "recent").is_dir() else run_root
         extracted, extracted_path = _read_optional_json([
-            run_dir / "recent_extracted_papers.json",
-            run_dir / "latest_extracted_papers.json",
-            run_dir / "extracted_papers.json",
+            artifact_dir / "recent_extracted_papers.json",
+            artifact_dir / "latest_extracted_papers.json",
+            artifact_dir / "extracted_papers.json",
         ])
-        fetched, fetch_path = _read_optional_json([run_dir / "fetch_results.json"])
-        resolutions, _ = _read_optional_json([run_dir / "gap_resolutions.json"])
+        fetched, fetch_path = _read_optional_json([artifact_dir / "fetch_results.json"])
+        resolutions, _ = _read_optional_json([artifact_dir / "gap_resolutions.json"])
 
         paper_rows = extracted if isinstance(extracted, list) else (
             extracted.get("papers", extracted.get("results", []))
@@ -1278,6 +1281,7 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
     verify = subparsers.add_parser("verify-gaps", help="verify review-derived gaps against later literature")
     verify.add_argument("--problems", required=True, help="open_problems.json")
     verify.add_argument("--run-id", help="run directory with extracted later papers and fetch outcomes")
+    verify.add_argument("--output-root", default="runs", help="run workspace root")
     verify.add_argument("--output", help="output JSON path; defaults to runs/<run_id>/gap_report.json")
     verify.set_defaults(handler=defaults["verify-gaps"])
 
