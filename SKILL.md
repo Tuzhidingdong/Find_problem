@@ -4,6 +4,62 @@ This Skill is a mandatory operating protocol, not optional guidance. Apply the s
 for every discovery run. A candidate cannot be promoted by skipping a step or treating missing
 evidence as supportive evidence.
 
+## Autonomous One-Line Invocation（默认自动化契约）
+
+用户只需提供一个研究主题，例如“硫酸钙水合物中的氢/氘同位素交换机制”。只要出现明确的研究主题，执行 Agent 就必须启动本 Skill 的完整工作流；不得要求用户编写长指令、拼接 CLI、提供 DOI 清单或回答琐碎配置问题。只有用户明确指定研究类型时才覆盖默认模式：纯理论计算映射为 **theory**，实验映射为 **experiment**，计算与实验结合映射为 **hybrid**。未指定时一律使用 **theory**。
+
+默认参数固定如下，除非用户明确覆盖：
+- **review_years=3**：优先筛选最近三年文献。
+- 精选 **2–3 篇**权威综述；必须逐篇阅读全文、提取原文未解问题，不以搜索摘要替代。
+- **max_attempts=3**：每条通过最新文献核验的 UNRESOLVED 问题最多尝试三条实质不同的假设。
+- **scoop-scan --limit-per-query 25 --top-k 10**。
+- 全程默认纯 HTTP 无头：先 OA/PMC，再使用 VpnSession 读取已配置 WebVPN Cookie 的全文 HTML。**严禁自动启动 Edge、弹出浏览器窗口、创建浏览器配置文件或要求用户处理浏览器弹窗。** 不得将 CDP/浏览器读取作为自动 fallback。
+- 最终输出固定为 **dossier** 格式，文件路径为 **reports/research_dossier.md**。
+
+启动命令：
+
+    find-problem run init --topic "<研究主题>" --mode theory --review-years 3 --max-attempts 3
+
+运行过程中以 **find-problem run status --run-id <run_id>** 读取持久化状态机；每完成一个阶段都重新检查状态，只执行当前阶段的下一步。run status 返回的 next_commands 是当前目录状态下的命令模板。Agent 必须将模板中的 DOI、文件路径、假设内容等占位符替换为已实际检索/提取的内容，不得把占位符当成参数直接提交。不得虚构文献、DOI、原文摘录、实验数据或审计结论。
+
+### Phase 0 → Phase 4 状态机执行表
+
+| 阶段 | 进入条件与动作 | 必须落盘的产物 | 推进条件 |
+|---|---|---|---|
+| **Phase 0 — 初始化** | 执行 run init；记录主题、模式、默认参数。 | run_manifest.json；reviews/、recent/、loops/、scoop/、reports/。 | 初始化成功后执行 run status。 |
+| **Phase 1 — 权威综述与问题挖掘** | search --reviews-only → 选择 2–3 篇高相关权威综述 → fetch → extract → 每篇分别 mine-reviews。首次抓取使用 OA-only；必要时对已入选文献通过 VpnSession HTTP Cookie HTML 读取。 | search_results.json；reviews/fetch_results.json；reviews/extracted/*.json；reviews/open_problems_*.json。 | 搜索、抓取、提取和问题挖掘均完成；至少两篇综述完成逐篇提取。然后执行 run status。 |
+| **Phase 2 — 最新文献查重** | 对每条综述未解问题检索该综述发表之后的文献 → fetch → extract → 汇总最新语料 → verify-gaps。只允许充分检查后判为 UNRESOLVED 的问题进入下一阶段；SOLVED 移除，PARTIALLY_SOLVED 先缩窄残余问题，BLOCKED_ACCESS 暂停。 | recent/recent_extracted_papers.json；recent/fetch_results.json；recent/gap_report_*.json（必须是 mode=evaluation）。 | 每条问题均有可审计的评估结论及来源记录。然后执行 run status。 |
+| **Phase 3 — 假设迭代与红队查新** | 对评估通过的每条问题执行 loop init。Agent 自主生成实质不同的假设；每次提交前必须执行 scoop-scan → resolve-blindspots → loop submit，逐条保存四向反证、三项 Finalist Gates、量级/时间尺度预检、独立 Red-Team 和完整 DOI 溯源。未幸存则按状态机生成下一条不同假设，最多三次。 | loops/*.loop.json；scoop/*.scoop_audit.json；scoop/*.resolved.scoop_audit.json 及盲区解析产物。 | 每条 loop 进入 SURVIVED 或 EXHAUSTED；任何 ITERATING、证据阻断或未完成红队审计都不能被视为完成。然后执行 run status。 |
+| **Phase 4 — 最终立项报告** | 所有 loop 终态后执行 find-problem run finalize --run-id <run_id>。内部复用 render_research_dossier，不重新评分、不绕过幸存门禁。 | reports/research_dossier.md；reports/research_dossier.summary.json。 | run status 返回 COMPLETED。 |
+
+标准阶段命令骨架（路径以 run status 返回值为准）：
+
+    find-problem search --query "<研究主题>" --reviews-only --run-id <run_id> --output-root runs
+    find-problem fetch --manifest runs/<run_id>/reviews/review_fetch_manifest.json --output-dir runs/<run_id>/reviews --oa-only
+    find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/reviews/extracted
+    find-problem mine-reviews --extracted-paper runs/<run_id>/reviews/extracted/<文献>.json --review-year <年份> --output runs/<run_id>/reviews/open_problems_<文献>.json
+
+    find-problem fetch --manifest runs/<run_id>/recent/recent_fetch_manifest.json --output-dir runs/<run_id>/recent --oa-only
+    find-problem extract --doi <DOI> --xml <本地XML> --output runs/<run_id>/recent/extracted
+    find-problem verify-gaps --problems runs/<run_id>/reviews/open_problems_<综述>.json --run-id <run_id> --output-root runs --output runs/<run_id>/recent/gap_report_<综述>.json
+
+    find-problem loop init --gap-report runs/<run_id>/recent/gap_report_<综述>.json --output-dir runs/<run_id>/loops --max-attempts 3
+    find-problem scoop-scan --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --limit-per-query 25 --top-k 10 --output runs/<run_id>/scoop/<H1_v1>.scoop_audit.json
+    find-problem resolve-blindspots --scoop-audit runs/<run_id>/scoop/<H1_v1>.scoop_audit.json --output runs/<run_id>/scoop/<H1_v1>.resolved.scoop_audit.json --output-dir runs/<run_id>/scoop/<H1_v1>_resolution
+    find-problem loop submit --state runs/<run_id>/loops/<problem>.loop.json --hypothesis-id <H1_v1> --claim "<假设>" --mechanism "<机理>" --target-system "<目标体系>" --scoop-audit runs/<run_id>/scoop/<H1_v1>.resolved.scoop_audit.json --corpus-dir runs/<run_id>/recent/extracted --findings <四向反证.json> --gate-scores <三门槛与物理预检.json> --topic-scores <六维评分.json> --narrative <proposal_narrative.json>
+
+    find-problem run finalize --run-id <run_id>
+
+上面的 --xml 仅为示例；若实际检索结果是 HTML 或 PDF，使用对应的 --html 或 --pdf 参数。每篇综述单独挖掘、每份 gap report 单独初始化 loop，以确保 review_paper 与问题来源一一对应。汇总最新提取语料时只合并真实 ExtractedPaper JSON，不得合成或改写来源字段。
+
+### 最终用户汇报：固定三段式
+
+最终只汇报以下三段，不输出冗长执行日志，也不展示已淘汰假设的长清单：
+
+1. **Executive Summary — 评分与立项总览。** 给出幸存数、Top-1、加权总分、RECOMMEND / CAUTION / HOLD 建议和简洁排名表；无幸存者时明确写明 NO_FINALIST，不得用未通过门禁的假设填补 Top-1。
+2. **Top-1 完整立项核心。** 基于 Dossier 展示研究背景、权威综述锚点、最新研究进展、科学假设与机理、相对 SOTA 的创新点、科学意义，以及可执行的计算或实验验证路线和明确证伪阈值。缺少证据的字段必须标为 NOT_REPORTED。
+3. **真实盲区与通道状态。** 汇总尚未读到全文的 Top-K DOI、剩余盲区数量、已完成/未完成检索通道和访问限制。WebVPN Cookie 失效或认证过期时，明确提示用户刷新/更新 Cookie 后重试；继续保留 ACCESS_FAILED，不启动、不弹出 Edge，也不把访问失败当作新颖性证据。
+
 ## Required run record
 
 Maintain a structured record for each candidate containing:
