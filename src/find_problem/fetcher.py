@@ -1140,14 +1140,14 @@ class LiteratureFetcher:
         return None, "ACCESS_FAILED", candidates
 
     def _cached_result(
-        self, doi: str, output_dir: Path, *, require_pdf: bool,
+        self, doi: str, output_dir: Path, *, require_pdf: bool, html_only: bool = False,
     ) -> FetchResult | None:
         directories: list[Path] = []
         for directory in (output_dir, self.cache_dir):
             if directory is not None and directory not in directories:
                 directories.append(directory)
         stem = _slug(doi)
-        for directory in directories:
+        for directory in ([] if html_only else directories):
             pdf_path = directory / f"{stem}.pdf"
             if pdf_path.is_file():
                 try:
@@ -1158,7 +1158,7 @@ class LiteratureFetcher:
                         )
                 except OSError:
                     continue
-        if not require_pdf:
+        if not require_pdf and not html_only:
             for directory in directories:
                 xml_path = directory / f"{stem}.pmc.xml"
                 if xml_path.is_file() and is_valid_pmc_xml(xml_path):
@@ -1191,6 +1191,7 @@ class LiteratureFetcher:
         max_vpn_downloads: int | None = None,
         cdp_html: bool = False,
         save_figures: bool = False,
+        html_only: bool = False,
     ) -> FetchResult:
         """Acquire cache, OA/PMC, public HTML, then WebVPN HTML; PDF is opt-in."""
         clean_doi = normalize_doi(doi)
@@ -1212,7 +1213,9 @@ class LiteratureFetcher:
         self._last_resolved_elsevier_pii = None
         self._elsevier_pii_lookup_doi = None
 
-        cached = self._cached_result(clean_doi, target_dir, require_pdf=require_pdf)
+        cached = None if html_only else self._cached_result(
+            clean_doi, target_dir, require_pdf=require_pdf, html_only=html_only,
+        )
         if cached is not None:
             return cached
 
@@ -1230,9 +1233,12 @@ class LiteratureFetcher:
         if max_vpn_downloads is not None and int(max_vpn_downloads) < 0:
             raise ValueError("--max-vpn-downloads must be zero or greater")
 
-        oa_candidates = self._oa_urls(clean_doi, paper)
-        self._write_pending_xml(storage_dir, clean_doi)
-        if self.last_xml_path and not require_pdf:
+        # html_only is used by publisher diagnostics: it must not query PMC XML,
+        # probe OA PDF URLs, reuse a cached PDF, or enter any PDF download route.
+        oa_candidates = [] if html_only else self._oa_urls(clean_doi, paper)
+        if not html_only:
+            self._write_pending_xml(storage_dir, clean_doi)
+        if self.last_xml_path and not require_pdf and not html_only:
             return FetchResult(
                 doi=clean_doi, main_status=MainFetchStatus.OK,
                 si_status=SIFetchStatus.NOT_FOUND, main_xml_path=self.last_xml_path,
@@ -1242,7 +1248,7 @@ class LiteratureFetcher:
         main_bytes: bytes | None = None
         method = ""
         tried_urls: list[str] = []
-        for url in oa_candidates:
+        for url in ([] if html_only else oa_candidates):
             tried_urls.append(url)
             try:
                 response = self._get(self.session, url)
