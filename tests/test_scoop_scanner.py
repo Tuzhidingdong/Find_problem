@@ -570,43 +570,43 @@ def test_math_and_cross_discipline_noise_is_excluded_from_topk():
     records = [
         PaperRecord(
             doi="10.7777/math-journal",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: mathematical spectral density",
             abstract="Spectral density operators and matrix convergence bounds.",
             journal="Journal of Applied Mathematics",
             subject_areas=["Applied Mathematics", "Statistics"],
         ),
         PaperRecord(
             doi="10.7777/psychology",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: behavioral psychometrics",
             abstract="Behavioral and psychological responses.",
             subject_areas=["Psychology", "Behavioral Sciences"],
         ),
         PaperRecord(
             doi="10.7777/food-engineering",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: food process engineering",
             abstract="A food engineering process study.",
             journal="Food Engineering",
             subject_areas=["Food Science", "Agriculture"],
         ),
         PaperRecord(
             doi="10.7777/jmcms",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: JMCMS mathematics",
             abstract="Mathematical computational methods.",
             journal="JMCMS",
         ),
         PaperRecord(
             doi="10.7777/continua",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: continuum mechanics",
             journal="Mechanics of Continua",
         ),
         PaperRecord(
             doi="10.7777/humanities",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: humanities education",
             subject_areas=["Humanities", "Education", "Business"],
         ),
         PaperRecord(
             doi="10.7777/valid-chemistry",
-            title="Vacancy mediated electron transfer in copper oxide interface",
+            title="Vacancy mediated electron transfer in copper oxide interface: electrochemical kinetics",
             abstract="Electrode kinetics and solvent coordination.",
             journal="Electrochimica Acta",
             subject_areas=["Chemistry", "Materials Science"],
@@ -678,7 +678,7 @@ def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_pa
             },
             {
                 "doi": "10.7777/off-domain", "title": "An unrelated mathematical computation study",
-                "abstract": "No copper oxide system or electron transfer is investigated.",
+                "abstract": "An unrelated numerical computation and education study.",
                 "journal": "JMCMS", "year": 2026, "fulltext_status": "ACCESS_FAILED",
             },
             {

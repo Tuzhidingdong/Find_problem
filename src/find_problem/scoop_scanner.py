@@ -466,9 +466,9 @@ def _triage_is_safe(
         if year is None or year > as_of_year - 5:
             return False
         background_cues = re.compile(
-            r"(?:theory|theoretical|method|methodology|framework|formalism|"
+            r"(?<![a-z])(?:theory|theoretical|method|methodology|framework|formalism|
             r"mathematical|operator|matrix|spectral|density|theorem|algorithm|"
-            r"convergence|numerical scheme)",
+            r"convergence|numerical scheme)(?![a-z])",
             re.I,
         )
         return bool(background_cues.search(title_abstract))
