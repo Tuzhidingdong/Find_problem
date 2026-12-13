@@ -367,3 +367,165 @@ def test_e2e_loop_submit_rejects_review_doi_as_only_scoop_counterexample_source(
     state = json.loads(loop_state.read_text(encoding="utf-8"))
     assert "SELF_CITATION_ONLY_ADVERSARIAL" in state["attempts"][0]["kill_reason"]
     assert state["status"] == "ITERATING"
+
+
+
+def test_e2e_dossier_with_narrative_ranks_survivors_and_lists_blind_spots(
+    tmp_path, capsys, monkeypatch
+):
+    import find_problem.falsification_engine as falsification_module
+    import find_problem.provenance_gate as gate_module
+    from find_problem.hypothesis_loop import load_loop_state
+    from find_problem.provenance_gate import GateReport
+    from find_problem.topic_scorer import DIMENSION_WEIGHTS
+
+    problem, review, latest, gap, hypothesis_paper, findings, _ = _fixtures(tmp_path)
+    loops_dir = tmp_path / "dossier-loops"
+    paper_path = _write(tmp_path / "dossier-paper.json", hypothesis_paper.to_dict())
+
+    def narrative_payload(doi):
+        return {
+            "background": [{"text": "The literature identifies a persistent mechanistic bottleneck.", "dois": [doi]}],
+            "state_of_the_art": {
+                "summary": [{"text": "Prior studies report trends but do not isolate the causal pathway.", "dois": [doi]}],
+                "prior_works": [{
+                    "doi": doi,
+                    "approach": "Electrochemical testing under controlled cycling.",
+                    "key_finding": "The response depends on operating conditions.",
+                    "limitation": "The rate-limiting mechanism remains unresolved.",
+                }],
+            },
+            "innovation": [{"text": "The new mechanism distinguishes bulk and surface contributions.", "dois": [doi]}],
+            "significance": [{"text": "The work may provide a transferable descriptor for degradation control.", "dois": [doi]}],
+            "verification_plan": [{
+                "step": "Compare pristine and defect-rich structures.",
+                "software_method": "DFT and kinetic modelling",
+                "control_design": "Pristine, defect-rich and blank controls",
+                "milestone": "Barrier and rate trends are converged and cross-checked.",
+                "falsification_threshold": "Reject if the computed barrier shift is below 0.10 eV.",
+                "dois": [doi],
+            }],
+        }
+
+    class Matrix:
+        def to_dict(self):
+            provenance = {
+                "doi": hypothesis_paper.doi,
+                "section": "Results",
+                "figure_table": "Figure 4",
+            }
+            return {
+                "overall_survives": True,
+                "matrix": [{
+                    "attack_vector": "direct_counterexamples",
+                    "provenance": [provenance],
+                    "evidence": [{"provenance": provenance}],
+                }],
+                "finalist_gates": [
+                    {"name": "Explanatory Power", "score": 4},
+                    {"name": "Paradigm Shift", "score": 4},
+                    {"name": "Falsifiable Prediction", "score": 4},
+                ],
+            }
+
+    monkeypatch.setattr(falsification_module, "run_falsification_audit", lambda *args, **kwargs: Matrix())
+    monkeypatch.setattr(gate_module, "verify_open_problem", lambda *args, **kwargs: GateReport(True, []))
+    monkeypatch.setattr(gate_module, "verify_hypothesis_evidence", lambda *args, **kwargs: GateReport(True, []))
+    monkeypatch.setattr(gate_module, "verify_scoop_audit", lambda *args, **kwargs: GateReport(True, []))
+
+    for hypothesis_id, score in (("H-dossier-low", 3), ("H-dossier-high", 5)):
+        problem_payload = problem.to_dict()
+        problem_payload["problem_id"] = f"OP-{hypothesis_id}"
+        gap_payload = gap.to_dict()
+        gap_payload["problem_id"] = problem_payload["problem_id"]
+        gap_report = _write(tmp_path / f"{hypothesis_id}-gap.json", {
+            "mode": "evaluation",
+            "problems": [problem_payload],
+            "results": [gap_payload],
+            "review_paper": review.to_dict(),
+            "recent_papers": [latest.to_dict()],
+            "fetch_results": [],
+        })
+        assert main([
+            "loop", "init", "--gap-report", str(gap_report),
+            "--output-dir", str(loops_dir),
+        ]) == 0
+        capsys.readouterr()
+
+        findings_path = _write(tmp_path / f"{hypothesis_id}-findings.json", {
+            "findings": findings,
+            "physical_precheck": {
+                "passed": True,
+                "summary": "Physical pre-check includes reported parameters.",
+                "parameters": {"temperature": "298 K", "barrier": "0.42 eV"},
+            },
+            "falsifiable_experimental_prediction": "The normalized rate changes by at least 20%.",
+        })
+        scoop_path = _write(tmp_path / f"{hypothesis_id}-scoop.json", {
+            "hypothesis_id": hypothesis_id,
+            "queries_executed": ["mechanism query 1", "mechanism query 2", "adjacent query", "preprint query"],
+            "total_candidates_screened": 45,
+            "preprint_candidates_screened": 9,
+            "nearest_competitors": [{
+                "doi": "10.2000/competitor",
+                "title": "Closest mechanism competitor",
+                "fulltext_status": "OK",
+                "overlap_summary": "Shared operating system; mechanism differs.",
+                "key_difference": "No defect-mediated kinetic pathway was tested.",
+            }],
+            "blind_spot_dois": ["10.2000/unread-paywall"],
+            "coverage_sufficient": True,
+        })
+        narrative_path = _write(
+            tmp_path / f"{hypothesis_id}-proposal_narrative.json",
+            narrative_payload(hypothesis_paper.doi),
+        )
+        score_path = _write(tmp_path / f"{hypothesis_id}-topic-scores.json", {
+            "scores": {name: score for name, _ in DIMENSION_WEIGHTS},
+            "rationales": {name: f"Source-backed rationale for {name}." for name, _ in DIMENSION_WEIGHTS},
+            "evidence_dois": {name: [hypothesis_paper.doi] for name, _ in DIMENSION_WEIGHTS},
+        })
+        gate_score_path = _write(tmp_path / f"{hypothesis_id}-gate-scores.json", {"scores": {}})
+        state_path = loops_dir / f"{problem_payload['problem_id']}.loop.json"
+        assert main([
+            "loop", "submit",
+            "--state", str(state_path),
+            "--hypothesis-id", hypothesis_id,
+            "--claim", f"{hypothesis_id} explains the unresolved degradation pathway.",
+            "--mechanism", "A defect-mediated transport mechanism.",
+            "--target-system", "electrode under practical cycling",
+            "--extracted-paper", str(paper_path),
+            "--findings", str(findings_path),
+            "--gate-scores", str(gate_score_path),
+            "--scoop-audit", str(scoop_path),
+            "--topic-scores", str(score_path),
+            "--narrative", str(narrative_path),
+        ]) == 0
+        capsys.readouterr()
+        persisted = load_loop_state(state_path)
+        assert persisted._attempt_details[hypothesis_id]["proposal_narrative"]["background"]
+
+    report_path = tmp_path / "research-dossier.md"
+    assert main([
+        "report", "--loops-dir", str(loops_dir), "--output", str(report_path),
+    ]) == 0
+    report = report_path.read_text(encoding="utf-8")
+    for heading in (
+        "## Executive Summary",
+        "## 一、选题背景与原始综述锚点",
+        "## 二、当前研究进展与局限总结",
+        "## 三、科学假设与核心创新点",
+        "## 四、研究意义",
+        "## 五、验证路线与可证伪判据",
+        "## 六、全方位防撞车审计与最接近竞品对比",
+        "## 七、完整文献溯源表",
+    ):
+        assert heading in report
+    assert report.index("| 1 | OP-H-dossier-high | H-dossier-high |") < report.index(
+        "| 2 | OP-H-dossier-low | H-dossier-low |"
+    )
+    assert report.index("# Dossier 1: H-dossier-high") < report.index("# Dossier 2: H-dossier-low")
+    assert "10.2000/unread-paywall" in report
+    assert "🔴" in report
+    assert "DFT and kinetic modelling" in report
+    assert "Figure 4" in report
