@@ -51,6 +51,12 @@ def test_reader_forces_headless_context_and_injects_webvpn_cookie_json(tmp_path,
         def wait_for_load_state(self, *_args, **_kwargs):
             pass
 
+        def evaluate(self, expression):
+            observed["scroll"] = expression
+
+        def wait_for_timeout(self, delay):
+            observed["post_scroll_wait"] = delay
+
         def title(self):
             return "Publisher Article"
 
@@ -127,6 +133,9 @@ def test_reader_forces_headless_context_and_injects_webvpn_cookie_json(tmp_path,
     assert observed["cookies"][0]["name"] == "WEBVPN_SESSION"
     assert observed["cookies"][0]["value"] == "private-fixture-value"
     assert observed["url"][1]["wait_until"] == "domcontentloaded"
+    assert observed["scroll"] == "window.scrollTo(0, document.body.scrollHeight / 2)"
+    assert observed["post_scroll_wait"] == 800
+    assert reader.last_diagnostics[0]["extracted_word_estimate"] >= 600
     assert html == article
     assert url.endswith("/article")
     assert observed["closed"] == ["page", "context", "browser"]
