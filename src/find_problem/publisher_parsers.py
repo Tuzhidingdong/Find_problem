@@ -39,7 +39,10 @@ CONTAINER_SELECTORS: dict[str, tuple[str, ...]] = {
     "acs": (".article_content", ".hlFld-Fulltext", ".NLM_sec_level_1", "article"),
     "rsc": ("#pnl--content", ".article__body", ".article-body", "article"),
     "elsevier": ("#body", "div.Body", ".Body", "section.section", 'section[id^="sec"]', "article"),
-    "wiley": (".article-section__content", "section.article-section__full", "article"),
+    "wiley": (
+        "section.article-section__content", ".article-section__content",
+        ".article-section__full", "#article__content", "article",
+    ),
     "nature": (".c-article-body", 'div[data-test="article-body"]', "article"),
     "springer": (".c-article-body", 'div[data-test="article-body"]', "article"),
     "aip": (".article-body", ".widget-ArticleFulltext", ".chapter-para", "article"),
@@ -474,42 +477,144 @@ def _safe_fragment(value: str) -> str:
 
 
 def _json_to_html(node: Any) -> str:
-    """Convert the common Elsevier structured-body shape into parser-friendly HTML."""
+    """Convert HTML-bearing fields and Elsevier's nested $$ / _ node schema to HTML."""
     if isinstance(node, str):
         return _safe_fragment(node) if len(node.strip()) >= 2 else ""
     if isinstance(node, list):
         return "".join(_json_to_html(item) for item in node)
     if not isinstance(node, dict):
         return ""
+
     chunks: list[str] = []
+    node_name = str(node.get("#name", node.get("name", ""))).casefold()
+    normalized_name = re.sub(r"[^a-z0-9]+", "-", node_name).strip("-")
+
     heading = next(
-        (node.get(key) for key in ("title", "heading", "sectionTitle", "section_title")
-         if isinstance(node.get(key), str) and node.get(key).strip()),
+        (
+            node.get(key) for key in ("title", "heading", "sectionTitle", "section_title")
+            if isinstance(node.get(key), str) and node.get(key).strip()
+        ),
         None,
     )
     if heading:
         chunks.append(f"<h2>{escape(str(heading))}</h2>")
+
     caption = next(
-        (node.get(key) for key in ("caption", "figureCaption", "tableCaption")
-         if isinstance(node.get(key), str) and node.get(key).strip()),
+        (
+            node.get(key) for key in ("caption", "figureCaption", "tableCaption")
+            if isinstance(node.get(key), str) and node.get(key).strip()
+        ),
         None,
     )
     if caption:
         chunks.append(f"<figure><figcaption>{escape(str(caption))}</figcaption></figure>")
-    for key in ("html", "bodyHtml", "body_html", "articleBody", "article_body", "fullText"):
+
+    scalar_text = node.get("_")
+    if isinstance(scalar_text, str) and scalar_text.strip():
+        if any(token in normalized_name for token in ("title", "heading")):
+            chunks.append(f"<h2>{escape(scalar_text.strip())}</h2>")
+        elif "caption" in normalized_name:
+            chunks.append(
+                f"<figure><figcaption>{escape(scalar_text.strip())}</figcaption></figure>"
+            )
+        elif normalized_name in {"figure", "fig"}:
+            chunks.append(
+                f"<figure><figcaption>{escape(scalar_text.strip())}</figcaption></figure>"
+            )
+        else:
+            chunks.append(_safe_fragment(scalar_text))
+
+    for key in (
+        "html", "bodyHtml", "body_html", "articleBody", "article_body",
+        "fullText", "full_text", "contentHtml", "content_html",
+    ):
         value = node.get(key)
         if isinstance(value, str) and len(value.strip()) >= 100:
             chunks.append(_safe_fragment(value))
-    for key in ("paragraphs", "paragraph", "text", "sections", "section", "body", "content", "blocks", "items"):
-        value = node.get(key)
-        if value is None or key in {"html", "bodyHtml", "body_html", "articleBody", "article_body", "fullText"}:
+
+    # ScienceDirect's API serializer stores mixed child nodes under "$$".
+    # Plain text on each node is stored in "_"; recurse in source order.
+    child_keys = {
+        "$$", "paragraphs", "paragraph", "text", "sections", "section",
+        "body", "content", "blocks", "items", "article", "articleData",
+        "article_data", "data", "payload", "state",
+    }
+    html_keys = {
+        "html", "bodyHtml", "body_html", "articleBody", "article_body",
+        "fullText", "full_text", "contentHtml", "content_html",
+    }
+    for key, value in node.items():
+        if key in {"#", "$", "_", "name", "#name"} or key in html_keys:
             continue
-        if isinstance(value, str):
-            if len(value.strip()) >= 2 and not any(part in value for part in chunks):
-                chunks.append(_safe_fragment(value))
-        elif isinstance(value, (dict, list)):
+        if key in child_keys and value is not None:
             chunks.append(_json_to_html(value))
     return "".join(chunks)
+
+
+def _embedded_json_fragments(root: _Node) -> list[str]:
+    """Extract article-bearing application/json and PRELOADED_STATE payloads."""
+    fragments: list[str] = []
+    for node in root.walk():
+        if node.tag != "script":
+            continue
+        script_type = node.attrs.get("type", "").casefold()
+        script_id = node.attrs.get("id", "").casefold()
+        payload = "".join(
+            child for child in node.children if isinstance(child, str)
+        ).strip()
+        if not payload:
+            continue
+
+        data: Any = None
+        if "json" in script_type or script_id in {
+            "article-data", "articledata", "article-json", "articlejson",
+        }:
+            try:
+                data = json.loads(payload)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                data = None
+
+        if data is None and "__PRELOADED_STATE__" in payload:
+            assignment = re.search(
+                r"(?:window\\s*\\.\\s*)?__PRELOADED_STATE__\\s*=",
+                payload,
+            )
+            if assignment:
+                raw = payload[assignment.end():].lstrip()
+                try:
+                    data, _consumed = json.JSONDecoder().raw_decode(raw)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    data = None
+        if data is None:
+            continue
+
+        structured = _json_to_html(data)
+        visible_chars = len(re.sub(r"<[^>]+>", " ", unescape(structured)))
+        if visible_chars >= 200:
+            fragments.append(structured)
+            continue
+
+        # Some publisher wrappers place the actual articleBody one level deeper
+        # under a provider-specific state object. Preserve only substantive leaves.
+        def visit(value: Any, key: str = "") -> None:
+            normalized = re.sub(r"[^a-z0-9_]", "", key.casefold())
+            if isinstance(value, str):
+                if normalized in {
+                    "articlebody", "article_body", "bodyhtml", "body_html",
+                    "fulltext", "full_text", "contenthtml", "content_html",
+                    "originaltext", "original_text",
+                } and len(value.strip()) >= 250:
+                    fragments.append(_safe_fragment(value))
+                return
+            if isinstance(value, dict):
+                for child_key, child_value in value.items():
+                    visit(child_value, str(child_key))
+            elif isinstance(value, list):
+                for child in value:
+                    visit(child, key)
+
+        visit(data)
+    return list(dict.fromkeys(fragment for fragment in fragments if fragment.strip()))
 
 
 def _embedded_json_fragments(root: _Node) -> list[str]:
