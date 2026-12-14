@@ -499,10 +499,10 @@ def resolve_blindspots(
     cdp_html: bool = False, triage_records: list[dict[str, Any]] | None = None,
     output_dir: str | Path = "runs/blindspot_resolution", as_of_year: int,
 ) -> dict[str, Any]:
-    """Resolve blind spots by requests/headless HTML retrieval or conservative triage.
+    """Resolve blind spots with optional full-text retrieval and conservative triage.
 
-    When a fetcher is supplied, unread DOIs are always attempted using OA and WebVPN HTML;
-    this path never opens or attaches to a user-visible browser.
+    Omitting the fetcher keeps resolution local: apply supplied triage and group child SI
+    DOIs with already-triaged parents. A supplied fetcher enables OA/headless HTML retrieval.
     Human triage never overrides same-system evidence.
     """
     if not isinstance(audit, dict):

@@ -160,8 +160,18 @@ def test_finalize_returns_ranked_top_one_and_remaining_blindspots(
     created = init_run("A test research topic", run_id="final-run", output_root=tmp_path)
     run_dir = Path(created["run_dir"])
     problem = _problem()
-    attempt = HypothesisAttempt(
+    killed_attempt = HypothesisAttempt(
         attempt_index=1,
+        hypothesis_id="H0_v1",
+        statement="An earlier hypothesis was falsified.",
+        mechanism_summary="A disproven alternative mechanism.",
+        target_system="Calcium sulfate hydrate in mixed H2O/D2O solvent.",
+        verdict="KILLED",
+        kill_stage="FALSIFICATION_MATRIX",
+        kill_reason="The counter-evidence rejects this attempt.",
+    )
+    attempt = HypothesisAttempt(
+        attempt_index=2,
         hypothesis_id="H1_v1",
         statement="The interfacial solvent network is the rate-controlling driver.",
         mechanism_summary="Solvent-network-controlled proton/deuteron transfer.",
@@ -172,7 +182,7 @@ def test_finalize_returns_ranked_top_one_and_remaining_blindspots(
         problem_id=problem.problem_id,
         open_problem=problem,
         status=LoopStatus.SURVIVED,
-        attempts=[attempt],
+        attempts=[killed_attempt, attempt],
         finalist_hypothesis_id="H1_v1",
     )
     state._attempt_details = {
@@ -191,8 +201,20 @@ def test_finalize_returns_ranked_top_one_and_remaining_blindspots(
     loop_path = run_dir / "loops" / "P-001.loop.json"
     save_loop_state(state, loop_path)
     (run_dir / "scoop" / "P-001__H1_v1.resolved.scoop_audit.json").write_text(
-        json.dumps({"blind_spot_dois": ["10.1000/unread.1"]}),
+        json.dumps({"hypothesis_id": "H1_v1", "total_candidates_screened": 120,
+                    "blind_spot_dois": ["10.1000/unread.1"]}),
         encoding="utf-8",
+    )
+    (run_dir / "scoop" / "P-001__H0_v1.scoop_audit.json").write_text(
+        json.dumps({"hypothesis_id": "H0_v1", "blind_spot_dois": [
+            "10.1000/killed-original.1", "10.1000/killed-original.2",
+        ]}), encoding="utf-8",
+    )
+    (run_dir / "scoop" / "P-001__H0_v1.resolved.scoop_audit.json").write_text(
+        json.dumps({"hypothesis_id": "H0_v1", "blind_spot_dois": [
+            "10.1000/killed-resolved.1", "10.1000/killed-resolved.2",
+            "10.1000/killed-resolved.3",
+        ]}), encoding="utf-8",
     )
 
     summary = finalize_run(run_dir)
@@ -203,7 +225,10 @@ def test_finalize_returns_ranked_top_one_and_remaining_blindspots(
     assert summary["total_score"] == 86.5
     assert summary["recommendation"] == "RECOMMEND"
     assert summary["remaining_blind_spot_count"] == 1
-    assert (run_dir / "reports" / "research_dossier.md").is_file()
+    report = (run_dir / "reports" / "research_dossier.md").read_text(encoding="utf-8")
+    survivor_row = next(line for line in report.splitlines() if "| H1_v1 |" in line)
+    assert survivor_row.rstrip().endswith("| 1 |")
+    assert "killed-resolved" not in report
 
 
 def test_run_cli_exposes_init_and_status_commands(tmp_path: Path, capsys) -> None:

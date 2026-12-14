@@ -445,3 +445,64 @@ def test_extractor_reads_pmc_xml_and_marks_unpaginated_source_as_xml(tmp_path):
     assert any(section.title == "Title" and "XML Article Title" in section.text for section in paper.sections)
     assert any("[Main Text, p.XML]" in section.text for section in paper.sections)
     assert {item.kind for item in paper.figures_tables} == {"figure", "table"}
+
+
+
+def test_openalex_citing_uses_publication_date_sort_without_search_parameter():
+    session = QueueSession([
+        FakeResponse(payload={"id": "https://openalex.org/W123"}),
+        FakeResponse(payload={"results": [], "meta": {"next_cursor": None}}),
+    ])
+    engine = SearchEngine(session=session)
+
+    assert engine._openalex_citing(["10.1234/seed"], limit=10) == []
+
+    params = session.calls[1][1]["params"]
+    assert params["sort"] == "publication_date:desc"
+    assert "search" not in params
+
+
+def test_elsevier_official_api_returns_fulltext_xml_without_pdf_quota(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELSEVIER_API_KEY", "test-elsevier-key")
+    doi = "10.1016/j.example.2026.123456"
+    full_text = " ".join(f"researchword{index}" for index in range(650))
+    xml = (
+        "<full-text-retrieval-response><originalText><article><body><section>"
+        f"<para>{full_text}</para>"
+        "</section></body></article></originalText></full-text-retrieval-response>"
+    ).encode("utf-8")
+    session = QueueSession([FakeResponse(content=xml)])
+    fetcher = LiteratureFetcher(
+        session=session, vpn_session=FakeVPN(QueueSession([])),
+        config={"retrieval": {"enable_headless_html": False}},
+        min_pdf_bytes=100,
+    )
+    quota_file = tmp_path / "vpn_quota.json"
+
+    result = fetcher.fetch(
+        doi, tmp_path / "fetched", include_si=False, max_vpn_downloads=0,
+    )
+
+    assert result.main_status == MainFetchStatus.OK
+    assert result.method_used == "Tier1_Elsevier_API"
+    assert result.main_xml_path.endswith(".elsevier.xml")
+    assert Path(result.main_xml_path).read_bytes() == xml
+    assert result.main_pdf_path is None
+    assert len(session.calls) == 1
+    url, kwargs = session.calls[0]
+    assert url == f"https://api.elsevier.com/content/article/doi/{doi}"
+    assert kwargs["headers"] == {
+        "X-ELS-APIKey": "test-elsevier-key", "Accept": "text/xml",
+    }
+    assert not quota_file.exists()
+
+
+def test_elsevier_api_is_skipped_without_key_or_network_side_effect(tmp_path, monkeypatch):
+    monkeypatch.delenv("ELSEVIER_API_KEY", raising=False)
+    session = QueueSession([])
+    fetcher = LiteratureFetcher(session=session, vpn_session=FakeVPN(QueueSession([])))
+
+    assert fetcher._fetch_elsevier_api_xml(
+        "10.1016/j.example.2026.123456", tmp_path,
+    ) is None
+    assert session.calls == []
