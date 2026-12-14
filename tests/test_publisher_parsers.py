@@ -113,7 +113,7 @@ def test_elsevier_sciencedirect_api_json_nested_nodes_restore_full_text():
             "sections": [
                 {
                     "#name": "section",
-                    "$": [
+                    chr(36) * 2: [
                         {"#name": "section-title", "_": "Introduction"},
                         {"#name": "para", "_": paragraph},
                         {"#name": "section-title", "_": "Experimental results"},
