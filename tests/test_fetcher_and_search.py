@@ -510,3 +510,80 @@ def test_elsevier_api_is_skipped_without_key_or_network_side_effect(tmp_path, mo
         "10.1016/j.example.2026.123456", tmp_path,
     ) is None
     assert session.calls == []
+
+
+
+def test_openalex_uses_page_number_pagination_without_api_key(monkeypatch):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    first_page = [{
+        "doi": f"10.7777/page-one-{index}",
+        "title": f"First copper oxide result {index}",
+    } for index in range(25)]
+    session = QueueSession([
+        FakeResponse(payload={"results": first_page}),
+        FakeResponse(payload={"results": [{
+            "doi": "10.7777/page-two", "title": "Second copper oxide result",
+        }]}),
+    ])
+    engine = SearchEngine(session=session)
+
+    results = engine._openalex("copper oxide", None, None, 26)
+
+    assert len(results) == 26
+    assert results[-1].doi == "10.7777/page-two"
+    params = [call[1]["params"] for call in session.calls]
+    assert [item["page"] for item in params] == [1, 2]
+    assert all("cursor" not in item for item in params)
+
+
+def test_openalex_retries_page_one_after_cursor_401(monkeypatch):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    session = QueueSession([
+        FakeResponse(status=401, content=b"cursor authentication required"),
+        FakeResponse(payload={"results": [{
+            "doi": "10.7777/fallback", "title": "Fallback copper oxide result",
+        }]}),
+    ])
+    engine = SearchEngine(config={"openalex_api_key": "test-key"}, session=session)
+
+    results = engine._openalex("copper oxide", None, None, 1)
+
+    assert [record.doi for record in results] == ["10.7777/fallback"]
+    cursor_params = session.calls[0][1]["params"]
+    fallback_params = session.calls[1][1]["params"]
+    assert cursor_params["cursor"] == "*"
+    assert fallback_params["page"] == 1
+    assert "cursor" not in fallback_params
+
+
+def test_openalex_citing_uses_page_one_without_api_key(monkeypatch):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    session = QueueSession([
+        FakeResponse(payload={"id": "https://openalex.org/W123"}),
+        FakeResponse(payload={"results": [], "meta": {"next_cursor": None}}),
+    ])
+    engine = SearchEngine(session=session)
+
+    assert engine._openalex_citing(["10.1234/seed"], limit=10) == []
+
+    params = session.calls[1][1]["params"]
+    assert params["page"] == 1
+    assert "cursor" not in params
+
+
+def test_openalex_citing_falls_back_to_page_one_after_cursor_401(monkeypatch):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    session = QueueSession([
+        FakeResponse(payload={"id": "https://openalex.org/W123"}),
+        FakeResponse(status=401, content=b"cursor authentication required"),
+        FakeResponse(payload={"results": [], "meta": {"next_cursor": None}}),
+    ])
+    engine = SearchEngine(config={"openalex_api_key": "test-key"}, session=session)
+
+    assert engine._openalex_citing(["10.1234/seed"], limit=10) == []
+
+    cursor_params = session.calls[1][1]["params"]
+    fallback_params = session.calls[2][1]["params"]
+    assert cursor_params["cursor"] == "*"
+    assert fallback_params["page"] == 1
+    assert "cursor" not in fallback_params

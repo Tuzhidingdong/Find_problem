@@ -287,21 +287,46 @@ class SearchEngine:
             filters.append(f"to_publication_date:{int(year_to)}-12-31")
         if source_issns:
             filters.append("primary_location.source.issn:" + "|".join(source_issns))
+        page_size = min(25 if limit > 25 else limit, 200)
         params: dict[str, Any] = {
-            "search": query, "per-page": min(25 if limit > 25 else limit, 200),
-            "sort": "relevance_score:desc", "cursor": "*",
+            "search": query, "per-page": page_size,
+            "sort": "relevance_score:desc",
         }
         if filters:
             params["filter"] = ",".join(filters)
         params["mailto"] = self._contact_mailto()
         api_key = self.config.get("openalex_api_key") or os.getenv("OPENALEX_API_KEY")
+        api_key = str(api_key).strip() if api_key else ""
         if api_key:
             params["api_key"] = api_key
-        records: list[PaperRecord] = []
+
+        # OpenAlex's cursor endpoint may return 401 without an accepted API key. The
+        # unauthenticated path deliberately uses ordinary page numbers from page=1.
+        use_cursor = bool(api_key)
         cursor = "*"
+        page_number = 1
+        cursor_fallback_used = False
+        records: list[PaperRecord] = []
         while len(records) < limit:
-            params["cursor"] = cursor
-            data = self._get_json("OpenAlex", OPENALEX_URL, params)
+            request_params = dict(params)
+            if use_cursor:
+                request_params["cursor"] = cursor
+            else:
+                request_params["page"] = page_number
+            try:
+                data = self._get_json("OpenAlex", OPENALEX_URL, request_params)
+            except RuntimeError as exc:
+                if use_cursor and not cursor_fallback_used and "HTTP 401" in str(exc):
+                    cursor_fallback_used = True
+                    use_cursor = False
+                    cursor = "*"
+                    page_number = 1
+                    records.clear()
+                    continue
+                raise
+            if not use_cursor:
+                page_number += 1
+
             page = data.get("results", []) if isinstance(data, dict) else []
             for item in page:
                 if source_issns:
@@ -325,11 +350,17 @@ class SearchEngine:
                 records.append(record)
                 if len(records) >= limit:
                     break
-            next_cursor = ((data.get("meta") or {}).get("next_cursor")
-                           if isinstance(data, dict) else None)
-            if not page or not next_cursor or next_cursor == cursor:
+
+            if not page:
                 break
-            cursor = next_cursor
+            if not use_cursor and len(page) < page_size:
+                break
+            if use_cursor:
+                next_cursor = ((data.get("meta") or {}).get("next_cursor")
+                               if isinstance(data, dict) else None)
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = next_cursor
         return records
 
     def _pure_review_issns(self) -> set[str]:
@@ -490,6 +521,10 @@ class SearchEngine:
         """Return forward-citing works for DOI seeds using the OpenAlex cites filter."""
         records: list[PaperRecord] = []
         seed_keys = {normalize_doi(value) for value in seed_dois}
+        api_key = self.config.get("openalex_api_key") or os.getenv("OPENALEX_API_KEY")
+        api_key = str(api_key).strip() if api_key else ""
+        use_cursor = bool(api_key)
+        cursor_fallback_used = False
         for seed in seed_dois:
             doi = normalize_doi(seed)
             if not doi or len(records) >= limit:
@@ -508,17 +543,41 @@ class SearchEngine:
                 filters.append(f"from_publication_date:{int(year_from)}-01-01")
             if year_to is not None:
                 filters.append(f"to_publication_date:{int(year_to)}-12-31")
+
             cursor = "*"
-            while len(records) < limit:
+            page_number = 1
+            seed_records: list[PaperRecord] = []
+            while len(records) + len(seed_records) < limit:
+                page_size = min(25, limit - len(records) - len(seed_records))
                 params: dict[str, Any] = {
-                    "filter": ",".join(filters), "per-page": min(25, limit - len(records)),
-                    "cursor": cursor, "sort": "publication_date:desc",
+                    "filter": ",".join(filters),
+                    "per-page": page_size,
+                    "sort": "publication_date:desc",
                 }
                 mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
                           or os.getenv("FIND_PROBLEM_CONTACT_EMAIL"))
                 if mailto:
                     params["mailto"] = mailto
-                data = self._get_json("OpenAlex", OPENALEX_URL, params)
+                if api_key:
+                    params["api_key"] = api_key
+                if use_cursor:
+                    params["cursor"] = cursor
+                else:
+                    params["page"] = page_number
+                try:
+                    data = self._get_json("OpenAlex", OPENALEX_URL, params)
+                except RuntimeError as exc:
+                    if use_cursor and not cursor_fallback_used and "HTTP 401" in str(exc):
+                        cursor_fallback_used = True
+                        use_cursor = False
+                        cursor = "*"
+                        page_number = 1
+                        seed_records.clear()
+                        continue
+                    raise
+                if not use_cursor:
+                    page_number += 1
+
                 page = data.get("results", []) if isinstance(data, dict) else []
                 for item in page:
                     record = self._openalex_record(item)
@@ -529,14 +588,21 @@ class SearchEngine:
                     ):
                         continue
                     record.source = "OpenAlex:snowball"
-                    records.append(record)
-                    if len(records) >= limit:
+                    seed_records.append(record)
+                    if len(records) + len(seed_records) >= limit:
                         break
-                next_cursor = ((data.get("meta") or {}).get("next_cursor")
-                               if isinstance(data, dict) else None)
-                if not page or not next_cursor or next_cursor == cursor:
+
+                if not page:
                     break
-                cursor = next_cursor
+                if not use_cursor and len(page) < page_size:
+                    break
+                if use_cursor:
+                    next_cursor = ((data.get("meta") or {}).get("next_cursor")
+                                   if isinstance(data, dict) else None)
+                    if not next_cursor or next_cursor == cursor:
+                        break
+                    cursor = next_cursor
+            records.extend(seed_records)
         return self._merge_records(records)[:limit]
 
     def _pubmed(self, query: str, year_from: int | None,

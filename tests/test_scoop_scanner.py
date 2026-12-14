@@ -1088,3 +1088,41 @@ def test_resolve_blindspots_triage_is_local_only_by_default(tmp_path, monkeypatc
         and row["category"] == "si_of_non_competing_parent"
         for row in resolved["triaged_non_competing"]
     )
+
+
+
+def test_astesj_journal_and_doi_prefix_are_excluded_without_subject_metadata():
+    valid = [
+        PaperRecord(
+            doi=f"10.7777/valid.{index}",
+            title=f"Vacancy mediated charge transfer in copper oxide interface {index}",
+            abstract="Copper oxide interfaces show vacancy controlled electron transfer.",
+            source="OpenAlex",
+        )
+        for index in range(10)
+    ]
+    astesj_by_doi = PaperRecord(
+        doi="https://doi.org/10.25046/ASTESJ.1",
+        title="Vacancy mediated charge transfer in copper oxide interface",
+        abstract="Copper oxide interfaces show vacancy controlled electron transfer.",
+        journal="ASTESJ",
+        source="OpenAlex",
+    )
+    astesj_by_journal = PaperRecord(
+        doi="10.7777/astesj-name.1",
+        title="Vacancy mediated charge transfer in copper oxide interface",
+        abstract="Copper oxide interfaces show vacancy controlled electron transfer.",
+        journal="Advances in Science, Technology and Engineering Systems",
+        source="Crossref",
+    )
+
+    ranked = rank_nearest_competitors(
+        "A copper oxide interface enables vacancy mediated charge transfer study effects.",
+        "vacancy mediated charge transfer",
+        [astesj_by_doi, astesj_by_journal, *valid],
+        target_system="copper oxide interface",
+        top_k=10,
+    )
+
+    assert len(ranked) == 10
+    assert all(row["doi"].startswith("10.7777/valid.") for row in ranked)
