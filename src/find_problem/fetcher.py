@@ -235,7 +235,7 @@ def is_valid_elsevier_fulltext_xml(content: bytes | bytearray | Path | None) -> 
         if not body.lstrip().startswith(b"<"):
             return False
         root = ET.fromstring(body)
-        local_name = lambda node: str(node.tag).rsplit("}", 1)[-1].lower()
+        local_name = lambda tag: str(tag).rsplit("}", 1)[-1].lower()
         for tag_name in ("originaltext", "body", "bodymatter", "article"):
             nodes = [node for node in root.iter() if local_name(node.tag) == tag_name]
             if nodes:
