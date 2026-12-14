@@ -66,7 +66,7 @@ def is_valid_pdf(content: bytes | bytearray | None, minimum_size: int = 200_000)
 
 
 def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
-    """Accept substantive full-text HTML only; reject short abstract shells (including Elsevier)."""
+    """Accept substantive full-text HTML while ignoring page chrome and access overlays."""
     if not content:
         return False
     html = (
@@ -74,44 +74,65 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         if isinstance(content, (bytes, bytearray))
         else str(content)
     )
-    probe = SimpleNamespace(
-        status_code=200, url="", headers={"Content-Type": "text/html"},
-        content=html.encode("utf-8", errors="replace"),
-    )
-    if is_webvpn_login_response(probe):
-        return False
     lowered = html.casefold()
+
+    # Only explicit UCAS identity redirects and an actual password form are
+    # unconditional authentication rejections. Generic access copy is evaluated
+    # after the publisher chrome has been removed.
     if any(marker in lowered for marker in (
-        "sep.ucas.ac.cn", "wengine-auth", "统一身份认证", "session expired",
-        "your session has expired", "please log in", "please login", "sign in to access",
-        "institutional access required", "purchase this article", "rent this article",
-        "access through your institution", "subscribe to read", "access denied",
-        "purchase access", "you do not have access to this article",
-        "content is only available to subscribers", "available to subscribers only",
-        "sign in to access this content",
+        "sep.ucas.ac.cn", "wengine-auth", "统一身份认证",
     )):
         return False
-    if re.search(r"<form\b", lowered) and re.search(
-        r"(?:password|passwd|username|用户名|密码)", lowered
-    ):
+    password_forms = re.findall(
+        r"<form\b[^>]*>.*?(?:</form\s*>|$)", lowered, flags=re.I | re.S,
+    )
+    if any(re.search(r"(?:password|passwd|密码)", form, flags=re.I) for form in password_forms):
         return False
 
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer|aside)\b[^>]*>.*?</\1\s*>",
+        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
     )
-    # Exclude common citation/reference and recommendation containers before word counting.
+    # Remove common navigation, popup, citation/reference, recommendation, and
+    # access-overlay containers before counting body words and paragraphs.
+    noise_markers = (
+        r"references?|ref[-_ ]?list|bibliography|citation[-_ ]?(?:list|container)?|"
+        r"related[-_ ]?(?:articles?|content)|recommendations?|site[-_ ]?navigation|"
+        r"navbar|navigation|cookie[-_ ]?(?:banner|notice|consent)?|consent[-_ ]?(?:banner|modal)?|"
+        r"popup|pop[-_ ]?up|modal|dialog|overlay|tooltip|metrics[-_ ]?panel|"
+        r"social[-_ ]?share|share[-_ ]?tools|purchase[-_ ]?panel|access[-_ ]?panel|"
+        r"login[-_ ]?panel|breadcrumbs?"
+    )
     cleaned = re.sub(
-        r"<([a-z][a-z0-9]*)\b[^>]*(?:id|class)\s*=\s*['\"][^'\"]*"
-        r"(?:references?|ref-list|bibliography|citation-list|related-articles?|"
-        r"recommendations?|site-navigation|navbar|cookie-banner|metrics-panel)"
-        r"[^'\"]*['\"][^>]*>.*?</\1\s*>",
+        r"""<([a-z][a-z0-9]*)\b(?=[^>]*(?:id|class|role|aria-label|data-testid|data-test)\s*=\s*["'][^"']*(?:"""
+        + noise_markers
+        + r""")[^"']*["'])[^>]*>.*?</\1\s*>""",
         " ", cleaned, flags=re.I | re.S,
     )
+
     plain = re.sub(r"<[^>]+>", " ", cleaned)
     plain = re.sub(r"\s+", " ", unescape(plain)).strip()
     words = plain.split()
-    if len(words) < 600:
+    word_count = len(words)
+
+    paragraphs = re.findall(r"<p\b[^>]*>(.*?)</p\s*>", cleaned, re.I | re.S)
+    substantive_paragraphs = []
+    for paragraph in paragraphs:
+        paragraph_text = re.sub(r"<[^>]+>", " ", paragraph)
+        paragraph_words = re.sub(r"\s+", " ", unescape(paragraph_text)).strip().split()
+        if len(paragraph_words) >= 80:
+            substantive_paragraphs.append(paragraph_words)
+
+    paywall_markers = (
+        "purchase this article", "rent this article", "subscribe to read",
+        "institutional access required", "access through your institution",
+        "available to subscribers only", "sign in to access this content",
+        "you do not have access to this article", "content is only available to subscribers",
+        "purchase access", "access denied",
+    )
+    if word_count < 1200 and any(marker in plain.casefold() for marker in paywall_markers):
+        return False
+    if word_count < 600:
         return False
 
     has_article_structure = bool(
@@ -127,15 +148,8 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         heading for heading in heading_texts
         if heading and not any(marker in heading for marker in shell_headings)
     ]
-    paragraphs = re.findall(r"<p\b[^>]*>(.*?)</p\s*>", cleaned, re.I | re.S)
-    substantive_paragraphs = []
-    for paragraph in paragraphs:
-        paragraph_text = re.sub(r"<[^>]+>", " ", paragraph)
-        paragraph_words = re.sub(r"\s+", " ", unescape(paragraph_text)).strip().split()
-        if len(paragraph_words) >= 80:
-            substantive_paragraphs.append(paragraph_words)
 
-    # A long abstract alone is not full text: require a real section or multiple body paragraphs.
+    # An abstract shell alone is not full text; substantive body paragraphs qualify.
     if not has_article_structure:
         return False
     if not non_shell_headings and len(substantive_paragraphs) < 2:
