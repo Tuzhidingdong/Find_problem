@@ -130,6 +130,42 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         "you do not have access to this article", "content is only available to subscribers",
         "purchase access", "access denied",
     )
+    # ScienceDirect may keep the full article in an application/json payload or
+    # window.__PRELOADED_STATE__, while the visible DOM is only a hydration shell.
+    # Validate that structured body before rejecting the short script-stripped text.
+    has_elsevier_embedded_json = bool(
+        re.search(
+            r"<script\\b[^>]*\\btype\\s*=\\s*(['\\\"])application/json\\1",
+            html,
+            flags=re.I,
+        )
+        or "__PRELOADED_STATE__" in html
+    )
+    if word_count < 600 and has_elsevier_embedded_json:
+        try:
+            from .publisher_parsers import parse_publisher_html
+
+            embedded = parse_publisher_html(
+                html,
+                doi="10.1016/probe",
+                minimum_text_chars=2500,
+            )
+        except Exception:
+            embedded = None
+        if embedded is not None and embedded.word_count >= 600:
+            shell_headings = {
+                "abstract", "highlights", "outline", "graphical abstract",
+            }
+            section_headings = [
+                re.sub(r"\\s+", " ", str(heading)).strip().casefold()
+                for heading, _section_text in embedded.sections
+            ]
+            abstract_only = bool(section_headings) and all(
+                heading in shell_headings for heading in section_headings
+            )
+            if not abstract_only:
+                return True
+
     if word_count < 1200 and any(marker in plain.casefold() for marker in paywall_markers):
         return False
     if word_count < 600:
