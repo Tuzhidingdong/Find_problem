@@ -474,7 +474,10 @@ def test_elsevier_official_api_returns_fulltext_xml_without_pdf_quota(tmp_path, 
     session = QueueSession([FakeResponse(content=xml)])
     fetcher = LiteratureFetcher(
         session=session, vpn_session=FakeVPN(QueueSession([])),
-        config={"retrieval": {"enable_headless_html": False}},
+        config={
+            "retrieval": {"enable_headless_html": False},
+            "vpn": {"quota_file": str(quota_file), "daily_limit": 0},
+        },
         min_pdf_bytes=100,
     )
     quota_file = tmp_path / "vpn_quota.json"
@@ -488,6 +491,7 @@ def test_elsevier_official_api_returns_fulltext_xml_without_pdf_quota(tmp_path, 
     assert result.main_xml_path.endswith(".elsevier.xml")
     assert Path(result.main_xml_path).read_bytes() == xml
     assert result.main_pdf_path is None
+    assert fetcher.vpn.calls == 0
     assert len(session.calls) == 1
     url, kwargs = session.calls[0]
     assert url == f"https://api.elsevier.com/content/article/doi/{doi}"

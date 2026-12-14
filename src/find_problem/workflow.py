@@ -516,7 +516,7 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
 
     survivors: list[tuple[Any, Any, Mapping[str, Any]]] = []
     scoop_dir = run_dir / "scoop"
-    blind_spot_dois: set[str] = set()
+    blind_spot_count = 0
     for state in states:
         if _status(state.status) != "SURVIVED" or not state.finalist_hypothesis_id:
             continue
@@ -548,7 +548,7 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
 
         values = resolved_audit.get("blind_spot_dois", [])
         if isinstance(values, list):
-            blind_spot_dois.update(str(item) for item in values if item)
+            blind_spot_count += len(values)
 
     survivors.sort(key=_survivor_key, reverse=True)
 
@@ -584,7 +584,7 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
         "top_1_topic": top["topic"] if top else None,
         "total_score": top["total_score"] if top else None,
         "recommendation": top["recommendation"] if top else "HOLD",
-        "remaining_blind_spot_count": len(blind_spot_dois),
+        "remaining_blind_spot_count": blind_spot_count,
         "report_file": str(report_path),
     }
     summary_path = run_dir / "reports" / "research_dossier.summary.json"

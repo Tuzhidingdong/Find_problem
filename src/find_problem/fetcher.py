@@ -1414,6 +1414,7 @@ class LiteratureFetcher:
 
         # html_only is used by publisher diagnostics: it must not query PMC XML,
         # probe OA PDF URLs, reuse a cached PDF, or enter any PDF download route.
+        oa_candidates = [] if html_only else self._oa_urls(clean_doi, paper)
         if not html_only:
             self._write_pending_xml(storage_dir, clean_doi)
         if self.last_xml_path and not require_pdf and not html_only:
@@ -1429,7 +1430,6 @@ class LiteratureFetcher:
             if elsevier_result is not None:
                 return elsevier_result
 
-        oa_candidates = [] if html_only else self._oa_urls(clean_doi, paper)
         main_bytes: bytes | None = None
         method = ""
         tried_urls: list[str] = []
