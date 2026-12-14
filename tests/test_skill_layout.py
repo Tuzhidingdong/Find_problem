@@ -14,7 +14,7 @@ def test_find_problem_skill_has_valid_named_frontmatter() -> None:
     assert SKILL_PATH.is_file()
 
     content = SKILL_PATH.read_text(encoding="utf-8")
-    match = re.match(r"\\A---\\r?\\n(.*?)\\r?\\n---(?:\\r?\\n|$)", content, re.DOTALL)
+    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)", content, re.DOTALL)
     assert match is not None, "Skill must start with a YAML frontmatter block"
 
     frontmatter = yaml.safe_load(match.group(1))
