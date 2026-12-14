@@ -141,7 +141,8 @@ def test_provider_pagination_returns_at_least_50_openalex_and_crossref_records()
         params = kwargs.get("params", {})
         if "api.openalex.org/works" in url:
             cursor = params.get("cursor")
-            offset = 0 if cursor == "*" else 25
+            page_number = params.get("page", 1)
+            offset = (0 if cursor == "*" else 25) if cursor is not None else (page_number - 1) * 25
             page = [
                 _oa_item(f"10.5555/oa.{offset + index}", f"Review {offset + index}",
                          "Journal of Pagination", cited=offset + index)
