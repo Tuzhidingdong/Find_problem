@@ -287,8 +287,9 @@ class SearchEngine:
             filters.append(f"to_publication_date:{int(year_to)}-12-31")
         if source_issns:
             filters.append("primary_location.source.issn:" + "|".join(source_issns))
+        page_size = min(25 if limit > 25 else limit, 200)
         params: dict[str, Any] = {
-            "search": query, "per-page": min(25 if limit > 25 else limit, 200),
+            "search": query, "per-page": page_size,
             "sort": "relevance_score:desc",
         }
         if filters:
@@ -351,6 +352,8 @@ class SearchEngine:
                     break
 
             if not page:
+                break
+            if not use_cursor and len(page) < page_size:
                 break
             if use_cursor:
                 next_cursor = ((data.get("meta") or {}).get("next_cursor")
@@ -545,9 +548,10 @@ class SearchEngine:
             page_number = 1
             seed_records: list[PaperRecord] = []
             while len(records) + len(seed_records) < limit:
+                page_size = min(25, limit - len(records) - len(seed_records))
                 params: dict[str, Any] = {
                     "filter": ",".join(filters),
-                    "per-page": min(25, limit - len(records) - len(seed_records)),
+                    "per-page": page_size,
                     "sort": "publication_date:desc",
                 }
                 mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
@@ -589,6 +593,8 @@ class SearchEngine:
                         break
 
                 if not page:
+                    break
+                if not use_cursor and len(page) < page_size:
                     break
                 if use_cursor:
                     next_cursor = ((data.get("meta") or {}).get("next_cursor")

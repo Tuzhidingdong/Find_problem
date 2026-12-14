@@ -515,19 +515,22 @@ def test_elsevier_api_is_skipped_without_key_or_network_side_effect(tmp_path, mo
 
 def test_openalex_uses_page_number_pagination_without_api_key(monkeypatch):
     monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    first_page = [{
+        "doi": f"10.7777/page-one-{index}",
+        "title": f"First copper oxide result {index}",
+    } for index in range(25)]
     session = QueueSession([
-        FakeResponse(payload={"results": [{
-            "doi": "10.7777/page-one", "title": "First copper oxide result",
-        }]}),
+        FakeResponse(payload={"results": first_page}),
         FakeResponse(payload={"results": [{
             "doi": "10.7777/page-two", "title": "Second copper oxide result",
         }]}),
     ])
     engine = SearchEngine(session=session)
 
-    results = engine._openalex("copper oxide", None, None, 2)
+    results = engine._openalex("copper oxide", None, None, 26)
 
-    assert [record.doi for record in results] == ["10.7777/page-one", "10.7777/page-two"]
+    assert len(results) == 26
+    assert results[-1].doi == "10.7777/page-two"
     params = [call[1]["params"] for call in session.calls]
     assert [item["page"] for item in params] == [1, 2]
     assert all("cursor" not in item for item in params)
