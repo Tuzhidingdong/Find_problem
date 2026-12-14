@@ -135,7 +135,7 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     # Validate that structured body before rejecting the short script-stripped text.
     has_elsevier_embedded_json = bool(
         re.search(
-            r"<script\\b[^>]*\\btype\\s*=\\s*(['\\\"])application/json\\1",
+            r"<script\b[^>]*\btype\b[^>]*application/json",
             html,
             flags=re.I,
         )
@@ -157,7 +157,7 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
                 "abstract", "highlights", "outline", "graphical abstract",
             }
             section_headings = [
-                re.sub(r"\\s+", " ", str(heading)).strip().casefold()
+                re.sub(r"\s+", " ", str(heading)).strip().casefold()
                 for heading, _section_text in embedded.sections
             ]
             abstract_only = bool(section_headings) and all(
