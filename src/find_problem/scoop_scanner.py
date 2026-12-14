@@ -94,9 +94,12 @@ _OUT_OF_DOMAIN_JOURNAL_RE = re.compile(
     r"medical|medicine|hospital|economics?|finance|financial|law|legal|"
     r"social sciences?|nursing|dentistry|jmcms|mathematics?|applied mathematics|maths|"
     r"statistics?|psychology|behavioral|behavioural|food(?: science| engineering)?|"
-    r"agriculture|mechanics of continua|humanities|education|business|management|azerbaijan)\b",
+    r"agriculture|mechanics of continua|humanities|education|business|management|azerbaijan|"
+    r"advances in science, technology and engineering systems)\b",
     re.I,
 )
+
+_OUT_OF_DOMAIN_DOI_PREFIXES = ("10.25046/",)
 _PURE_MATH_ANCHORS = {
     "spectral", "density", "operator", "matrix", "theorem", "convergence", "bound",
 }
@@ -126,8 +129,10 @@ def _has_misaligned_subject_or_journal(record: PaperRecord) -> bool:
     else:
         subject_text = str(areas or "")
     journal_text = str(record.journal or "")
+    doi = normalize_doi(record.doi)
     return bool(
-        _OUT_OF_DOMAIN_SUBJECT_RE.search(subject_text)
+        any(doi.startswith(prefix) for prefix in _OUT_OF_DOMAIN_DOI_PREFIXES)
+        or _OUT_OF_DOMAIN_SUBJECT_RE.search(subject_text)
         or _OUT_OF_DOMAIN_JOURNAL_RE.search(journal_text)
     )
 
