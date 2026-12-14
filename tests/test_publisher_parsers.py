@@ -106,6 +106,76 @@ def test_elsevier_embedded_application_json_body_is_parsed():
     assert any("elsevier-s1.pdf" in link for link in result.si_links)
 
 
+def test_elsevier_sciencedirect_api_json_nested_nodes_restore_full_text():
+    paragraph = LONG_TEXT * 9
+    payload = {
+        "article": {
+            "sections": [
+                {
+                    "#name": "section",
+                    chr(36) * 2: [
+                        {"#name": "section-title", "_": "Introduction"},
+                        {"#name": "para", "_": paragraph},
+                        {"#name": "section-title", "_": "Experimental results"},
+                        {"#name": "para", "_": paragraph},
+                        {"#name": "para", "_": paragraph},
+                    ],
+                }
+            ]
+        }
+    }
+    html = (
+        '<html><body><main id="body"><div class="loading-shell">Loading</div></main>'
+        '<script type="application/json" id="article-data">'
+        + json.dumps(payload)
+        + "</script></body></html>"
+    )
+
+    result = parse_publisher_html(
+        html, "10.1016/probe", minimum_text_chars=2500,
+    )
+
+    assert result is not None
+    assert result.publisher == "elsevier"
+    assert result.word_count >= 600
+    headings = " ".join(title for title, _body in result.sections)
+    assert "Introduction" in headings
+    assert "Experimental results" in headings
+    assert "Loading" not in " ".join(body for _title, body in result.sections)
+
+
+@pytest.mark.parametrize(
+    "container_open",
+    [
+        '<section class="article-section__content">',
+        '<section class="article-section__full">',
+        '<div id="article__content">',
+    ],
+    ids=["wiley-section-content", "wiley-section-full", "wiley-article-content-id"],
+)
+def test_wiley_full_text_containers_extract_complete_body(container_open):
+    paragraph = LONG_TEXT * 8
+    closing = "</section>" if container_open.startswith("<section") else "</div>"
+    html = (
+        "<html><body><article><h1>Wiley test article</h1>"
+        + container_open
+        + "<h2>Methods</h2><p>" + paragraph + "</p>"
+        + "<h2>Results</h2><p>" + paragraph + "</p>"
+        + closing
+        + "</article></body></html>"
+    )
+
+    result = parse_publisher_html(
+        html, "10.1002/probe", minimum_text_chars=2500,
+    )
+
+    assert result is not None
+    assert result.publisher == "wiley"
+    assert result.word_count >= 600
+    assert "Methods" in " ".join(title for title, _body in result.sections)
+    assert "Results" in " ".join(title for title, _body in result.sections)
+
+
 def test_publisher_parser_keeps_nested_section_hierarchy_and_removes_references():
     html = """
     <html><body><article>

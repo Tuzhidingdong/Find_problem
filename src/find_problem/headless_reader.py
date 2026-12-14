@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from html import unescape
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
@@ -95,6 +97,7 @@ class HeadlessHTMLReader:
         http_status: int | None,
         page_title: str | None,
         failure_code: str | None,
+        extracted_word_estimate: int | None = None,
         error: BaseException | None = None,
         stage: str = "page",
     ) -> None:
@@ -110,11 +113,48 @@ class HeadlessHTMLReader:
             "http_status": http_status,
             "page_title": page_title,
             "failure_code": failure_code,
+            "extracted_word_estimate": extracted_word_estimate,
             "stage": stage,
         }
         if error is not None:
             item["error_type"] = type(error).__name__
         self.last_diagnostics.append(item)
+
+    @staticmethod
+    def _estimate_extracted_words(html: str) -> int:
+        """Estimate words after publisher-aware article/noise cleanup; never log page text."""
+        try:
+            from .publisher_parsers import parse_publisher_html
+
+            lowered = (html or "").casefold()
+            if "__preloaded_state__" in lowered or re.search(
+                r"<script\b[^>]*\btype\b[^>]*application/json",
+                html or "",
+                flags=re.I,
+            ):
+                doi = "10.1016/probe"
+            elif any(marker in lowered for marker in (
+                "article-section__content", "article-section__full", "article__content",
+            )):
+                doi = "10.1002/probe"
+            else:
+                doi = ""
+            parsed = parse_publisher_html(
+                html or "", doi=doi, minimum_text_chars=0,
+            )
+            if parsed is not None:
+                return int(parsed.word_count)
+        except Exception:
+            pass
+
+        cleaned = re.sub(
+            r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
+            " ",
+            html or "",
+            flags=re.I | re.S,
+        )
+        plain = unescape(re.sub(r"<[^>]+>", " ", cleaned))
+        return len(re.sub(r"\s+", " ", plain).split())
 
     @staticmethod
     def _route_unneeded_resources(route: Any) -> None:
@@ -212,6 +252,7 @@ class HeadlessHTMLReader:
                             status: int | None = None
                             title: str | None = None
                             failure_code: str | None = None
+                            extracted_word_estimate: int | None = None
                             try:
                                 page.set_default_navigation_timeout(timeout_ms)
                                 response = page.goto(
@@ -226,6 +267,7 @@ class HeadlessHTMLReader:
                                     title = None
 
                                 html = page.content()
+                                extracted_word_estimate = self._estimate_extracted_words(html)
                                 if self._is_cloudflare_challenge(html) or (
                                     title and self._is_cloudflare_challenge(title)
                                 ):
@@ -242,6 +284,7 @@ class HeadlessHTMLReader:
                                     except Exception:
                                         pass
                                     html = page.content()
+                                    extracted_word_estimate = self._estimate_extracted_words(html)
                                     try:
                                         title = str(page.title() or title or "")
                                     except Exception:
@@ -252,6 +295,7 @@ class HeadlessHTMLReader:
                                         self._record(
                                             url=url, http_status=status, page_title=title,
                                             failure_code="CLOUDFLARE_CHALLENGE",
+                                            extracted_word_estimate=extracted_word_estimate,
                                         )
                                         continue
 
@@ -259,7 +303,7 @@ class HeadlessHTMLReader:
                                     page.wait_for_function(
                                         """() => {
                                             const root = document.querySelector(
-                                                'article, [itemprop="articleBody"], main, #body, .Body'
+                                                'article, [itemprop="articleBody"], main, #body, .Body, section.section, .article-section__content, section.article-section__full'
                                             );
                                             return !!root && (root.innerText || '').trim().length > 1200;
                                         }""",
@@ -268,7 +312,17 @@ class HeadlessHTMLReader:
                                 except Exception:
                                     # Some publishers expose article text through custom DOM nodes.
                                     pass
+                                # One bounded mid-page scroll triggers lazy hydration for
+                                # Wiley and ScienceDirect section bodies without long polling.
+                                try:
+                                    page.evaluate(
+                                        "window.scrollTo(0, document.body.scrollHeight / 2)"
+                                    )
+                                    page.wait_for_timeout(800)
+                                except Exception:
+                                    pass
                                 html = page.content()
+                                extracted_word_estimate = self._estimate_extracted_words(html)
 
                                 if status == 403:
                                     failure_code = "HTTP_403"
@@ -280,6 +334,7 @@ class HeadlessHTMLReader:
                                         self._record(
                                             url=url, http_status=status, page_title=title,
                                             failure_code=None,
+                                            extracted_word_estimate=extracted_word_estimate,
                                         )
                                         return html, str(getattr(page, "url", "") or url)
                                     failure_code = (
@@ -289,6 +344,7 @@ class HeadlessHTMLReader:
                                 self._record(
                                     url=url, http_status=status, page_title=title,
                                     failure_code=failure_code,
+                                    extracted_word_estimate=extracted_word_estimate,
                                 )
                             except Exception as exc:
                                 message = str(exc).casefold()
@@ -303,7 +359,9 @@ class HeadlessHTMLReader:
                                     pass
                                 self._record(
                                     url=url, http_status=status, page_title=title,
-                                    failure_code=failure_code, error=exc,
+                                    failure_code=failure_code,
+                                    extracted_word_estimate=extracted_word_estimate,
+                                    error=exc,
                                 )
                             finally:
                                 try:

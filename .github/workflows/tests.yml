@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/cli-integration
+      - fix/elsevier-wiley-html-validation-and-test-isolation
   pull_request:
     branches:
       - main
