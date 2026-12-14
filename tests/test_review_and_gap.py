@@ -59,9 +59,18 @@ def test_reviews_only_uses_provider_filters_and_metadata_fallbacks(tmp_path):
     assert {record.doi for record in records} == {
         "10.1000/review", "10.1000/crossref", "10.1000/europe-review"
     }
-    params = dict(calls)
-    assert "type:review" in params["OpenAlex"]["filter"]
-    assert "Review[pt]" in params["PubMed"]["term"]
+    openalex_params = [
+        params for provider, params in calls if provider == "OpenAlex"
+    ]
+    # Citation enrichment is now a second OpenAlex request; inspect the review-search
+    # request independently rather than assuming one call per provider.
+    assert any("type:review" in params.get("filter", "") for params in openalex_params)
+    assert any(
+        params.get("select") == "doi,cited_by_count,primary_topic"
+        for params in openalex_params
+    )
+    pubmed_params = next(params for provider, params in calls if provider == "PubMed")
+    assert "Review[pt]" in pubmed_params["term"]
     assert len(records) == 3
 
 
