@@ -485,6 +485,14 @@ def _json_to_html(node: Any) -> str:
     if not isinstance(node, dict):
         return ""
 
+    # ScienceDirect /body responses wrap the serialized tree in a named body node.
+    sdfe_content = node.get("content")
+    if isinstance(sdfe_content, list) and any(
+        isinstance(item, dict) and str(item.get("#name", "")).casefold() == "body"
+        for item in sdfe_content
+    ):
+        return _json_to_html(sdfe_content)
+
     chunks: list[str] = []
     node_name = str(node.get("#name", node.get("name", ""))).casefold()
     normalized_name = re.sub(r"[^a-z0-9]+", "-", node_name).strip("-")

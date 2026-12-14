@@ -30,9 +30,12 @@ CHEMRXIV_API_URL = "https://chemrxiv.org/engage/chemrxiv/public-api/v1/items"
 _REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
 _NON_RESEARCH_TYPE_RE = re.compile(
     r"(?:^|[^a-z])(?:peer[\s_-]?review|editorial(?:[\s_-]+material)?|"
-    r"erratum|corrigendum|correction|retraction|letter(?:[\s_-]+to[\s_-]+the[\s_-]+editor)?)(?:$|[^a-z])",
+    r"erratum|corrigendum|correction|retraction|proceedings[\s_-]?abstract|"
+    r"meeting[\s_-]?abstracts?|letter(?:[\s_-]+to[\s_-]+the[\s_-]+editor)?)(?:$|[^a-z])",
     re.I,
 )
+_MEETING_ABSTRACT_DOI_RE = re.compile(r"mtgabs", re.I)
+_MEETING_ABSTRACT_JOURNAL_RE = re.compile(r"\bmeeting\s+abstracts?\b", re.I)
 _REVIEW_ATTACHMENT_DOI_RE = re.compile(
     r"(?:/v\d+/(?:decision|review|response)\d*$|"
     r"/decision(?:\d+)?(?:/|$)|/review\d+$|/response\d+$)",
@@ -57,11 +60,27 @@ def _is_non_research_type(metadata_type: Any) -> bool:
     return False
 
 
-def _is_non_research_record(metadata_type: Any, doi: Any) -> bool:
-    """Filter review attachments and correction/editorial records across providers."""
+def _is_non_research_record(
+    metadata_type: Any, doi: Any, journal: Any = None,
+) -> bool:
+    """Filter review attachments, correction/editorial records, and meeting abstracts."""
     normalized_doi = normalize_doi(doi)
-    return _is_non_research_type(metadata_type) or bool(
-        normalized_doi and _REVIEW_ATTACHMENT_DOI_RE.search(normalized_doi)
+    journal_values = (
+        list(journal.values()) if isinstance(journal, Mapping)
+        else list(journal) if isinstance(journal, (list, tuple, set))
+        else [journal]
+    )
+    meeting_abstract_journal = any(
+        value is not None and _MEETING_ABSTRACT_JOURNAL_RE.search(str(value))
+        for value in journal_values
+    )
+    return bool(
+        _is_non_research_type(metadata_type)
+        or (normalized_doi and (
+            _REVIEW_ATTACHMENT_DOI_RE.search(normalized_doi)
+            or _MEETING_ABSTRACT_DOI_RE.search(normalized_doi)
+        ))
+        or meeting_abstract_journal
     )
 
 
@@ -222,7 +241,12 @@ class SearchEngine:
 
     def _openalex_record(self, item: Mapping[str, Any]) -> PaperRecord | None:
         doi = normalize_doi(item.get("doi"))
-        if _is_non_research_record((item.get("type"), item.get("type_crossref")), doi):
+        primary_location = item.get("primary_location") or {}
+        primary_source = primary_location.get("source") or {}
+        journal = _as_text(primary_source.get("display_name"))
+        if _is_non_research_record(
+            (item.get("type"), item.get("type_crossref")), doi, journal,
+        ):
             return None
         title = _as_text(item.get("title"))
         if title == NOT_REPORTED:
@@ -441,11 +465,11 @@ class SearchEngine:
                     if reviews_only and not _is_review_like(item.get("type"), title):
                         continue
                     raw_doi = normalize_doi(item.get("DOI"))
-                    if _is_non_research_record(item.get("type"), raw_doi):
+                    venue = _as_text((item.get("container-title") or [None])[0])
+                    if _is_non_research_record(item.get("type"), raw_doi, venue):
                         continue
                     is_preprint = str(item.get("type") or "").casefold() == "posted-content"
                     raw_publisher = _as_text(item.get("publisher"))
-                    venue = _as_text((item.get("container-title") or [None])[0])
                     institution = item.get("institution")
                     if isinstance(institution, list) and institution:
                         institution = institution[0]
@@ -673,7 +697,10 @@ class SearchEngine:
             if title == NOT_REPORTED:
                 continue
             doi = normalize_doi(item.get("doi"))
-            if _is_non_research_record(item.get("pubTypeList") or item.get("type"), doi):
+            journal = _as_text(item.get("journalTitle"))
+            if _is_non_research_record(
+                item.get("pubTypeList") or item.get("type"), doi, journal,
+            ):
                 continue
             if reviews_only and not _is_review_like(item.get("pubTypeList") or item.get("type"), title):
                 continue
@@ -688,7 +715,7 @@ class SearchEngine:
             records.append(PaperRecord(
                 doi=doi or NOT_REPORTED, title=title,
                 authors=_list_or_not_reported([item.get("authorString", "")]),
-                journal=_as_text(item.get("journalTitle")), year=_year(item.get("firstPublicationDate")),
+                journal=journal, year=_year(item.get("firstPublicationDate")),
                 abstract=_as_text(item.get("abstractText")), urls=_list_or_not_reported(urls),
                 open_access_pdf=NOT_REPORTED, source="EuropePMC",
             ))

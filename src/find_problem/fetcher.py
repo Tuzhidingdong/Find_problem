@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from html import unescape
+from html import escape, unescape
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
@@ -76,21 +76,23 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     )
     lowered = html.casefold()
 
-    # Only explicit UCAS identity redirects and an actual password form are
-    # unconditional authentication rejections. Generic access copy is evaluated
-    # after the publisher chrome has been removed.
+    # UCAS authentication redirects remain unconditional failures. Publisher
+    # pages can legitimately render sign-in forms in their header or overlays.
     if any(marker in lowered for marker in (
         "sep.ucas.ac.cn", "wengine-auth", "统一身份认证",
     )):
         return False
-    password_forms = re.findall(
-        r"<form\b[^>]*>.*?(?:</form\s*>|$)", lowered, flags=re.I | re.S,
+    login_forms = re.findall(
+        r"<form\b[^>]*>.*?(?:</form\s*>|$)", html, flags=re.I | re.S,
     )
-    if any(re.search(r"(?:password|passwd|密码)", form, flags=re.I) for form in password_forms):
-        return False
+    has_login_form = any(
+        re.search(r"(?:password|passwd|username|user\s*name|密码|用户名)", form, re.I)
+        for form in login_forms
+    )
 
+    # Strip login forms and page chrome before measuring the actual article text.
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
+        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu|form)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
     )
     # Remove common navigation, popup, citation/reference, recommendation, and
@@ -166,7 +168,8 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
             if not abstract_only:
                 return True
 
-    if word_count < 1200 and any(marker in plain.casefold() for marker in paywall_markers):
+    has_paywall = any(marker in plain.casefold() for marker in paywall_markers)
+    if word_count < 1200 and (has_login_form or has_paywall):
         return False
     if word_count < 600:
         return False
@@ -692,6 +695,12 @@ class LiteratureFetcher:
             candidates.extend(_as_urls(paper.urls))
         if identify_publisher(doi) == "pnas":
             candidates.append(f"https://www.pnas.org/doi/pdf/{doi}")
+        ssrn_match = re.fullmatch(r"10\.2139/ssrn\.(\d+)", normalize_doi(doi), re.I)
+        if ssrn_match:
+            candidates.append(
+                "https://papers.ssrn.com/sol3/Delivery.cfm"
+                f"?abstractid={ssrn_match.group(1)}"
+            )
         email = self.config.get("unpaywall_email") or os.getenv("UNPAYWALL_EMAIL") or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
         if email:
             try:
@@ -920,6 +929,80 @@ class LiteratureFetcher:
             self._last_resolved_elsevier_pii = pii
         return pii
 
+    def _fetch_elsevier_sdfe_body(
+        self, session: Any, doi: str, page_html: str, page_url: str,
+        *, pii: str | None = None,
+    ) -> str | None:
+        """Fetch ScienceDirect JSON full text with the page's original HTTP session."""
+        if identify_publisher(doi) != "elsevier":
+            return None
+        resolved_pii = pii or self._find_elsevier_pii([page_url, page_html])
+        if not resolved_pii:
+            return None
+
+        token = None
+        token_is_query_value = False
+        for source in (page_html, page_url):
+            token_match = re.search(
+                r"""["']entitledToken["']\s*:\s*["']([^"']+)["']""",
+                source or "", re.I,
+            )
+            if token_match:
+                token = token_match.group(1)
+                break
+            token_match = re.search(r"entitledToken=([^&\"'\s]+)", source or "", re.I)
+            if token_match:
+                token = token_match.group(1)
+                token_is_query_value = True
+                break
+
+        proxy_base = str(self.proxy_bases.get("elsevier") or "").strip()
+        page_parts = urlsplit(page_url or "https://www.sciencedirect.com/")
+        proxy_parts = urlsplit(proxy_base) if proxy_base else None
+        is_proxy_url = bool(
+            proxy_parts and proxy_parts.netloc
+            and page_parts.netloc.casefold() == proxy_parts.netloc.casefold()
+            and page_parts.path.startswith(proxy_parts.path.rstrip("/") + "/")
+        )
+        if is_proxy_url:
+            api_base = proxy_base.rstrip("/") + "/"
+        else:
+            api_base = f"{page_parts.scheme or 'https'}://{page_parts.netloc or 'www.sciencedirect.com'}/"
+        api_url = urljoin(api_base, f"sdfe/arp/pii/{resolved_pii}/body")
+        if token:
+            api_url += "?entitledToken=" + (
+                token if token_is_query_value else quote(token, safe="")
+            )
+
+        try:
+            response = session.get(
+                api_url, headers={"Accept": "application/json"},
+                timeout=self.timeout, allow_redirects=True,
+            )
+            if int(getattr(response, "status_code", 0) or 0) != 200:
+                return None
+            payload = response.json()
+            from .publisher_parsers import _json_to_html
+
+            body_html = _json_to_html(payload)
+            body_text = unescape(re.sub(r"<[^>]+>", " ", body_html))
+            if len(body_text.split()) < 600:
+                return None
+        except Exception:
+            return None
+
+        title_match = re.search(
+            r"<title\b[^>]*>.*?</title\s*>", page_html or "", re.I | re.S,
+        )
+        title_tag = title_match.group(0) if title_match else f"<title>{escape(doi)}</title>"
+        return (
+            "<!doctype html><html><head><meta charset=\"utf-8\">"
+            + title_tag
+            + '</head><body><article id="body">'
+            + body_html
+            + "</article></body></html>"
+        )
+
     def _resolve_elsevier_pii_from_crossref(self, doi: str) -> str | None:
         """Resolve a PII from Crossref alternative-id, link, or resource fields."""
         clean_doi = normalize_doi(doi)
@@ -1129,6 +1212,14 @@ class LiteratureFetcher:
                     self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
+                if identify_publisher(doi) == "elsevier":
+                    sdfe_html = self._fetch_elsevier_sdfe_body(
+                        self.session, doi, html, effective_url, pii=pii,
+                    )
+                    if sdfe_html:
+                        self._last_webvpn_si_urls.extend(_extract_si_links(sdfe_html, effective_url))
+                        self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+                        return sdfe_html, "OK", candidates
                 if _is_paywall_html(html):
                     self._last_html_failure_reason = "PAYWALL"
                 elif html:
@@ -1206,6 +1297,13 @@ class LiteratureFetcher:
                 if is_valid_article_html(html):
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
+                if identify_publisher(doi) == "elsevier":
+                    sdfe_html = self._fetch_elsevier_sdfe_body(
+                        session, doi, html, effective_url, pii=pii,
+                    )
+                    if sdfe_html:
+                        self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
+                        return sdfe_html, "OK", candidates
                 if _is_paywall_html(html):
                     self._last_html_failure_reason = "PAYWALL"
                 elif html:

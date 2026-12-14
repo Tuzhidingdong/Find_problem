@@ -378,3 +378,26 @@ def test_elsevier_window_preloaded_state_and_section_class_are_parsed():
     assert "Results" in headings
     assert any(label == "Figure 3" for _kind, label, _caption in result.figures_tables)
     assert any("elsevier-state-s1.pdf" in link for link in result.si_links)
+
+def test_sdfe_body_envelope_content_list_is_converted_to_article_html():
+    from find_problem.publisher_parsers import _json_to_html
+
+    paragraph = LONG_TEXT * 14
+    payload = {
+        "content": [{
+            "#name": "body",
+            "$$": [{
+                "#name": "section",
+                "$$": [
+                    {"#name": "section-title", "_": "Introduction"},
+                    {"#name": "para", "_": paragraph},
+                    {"#name": "section-title", "_": "Results"},
+                    {"#name": "para", "_": paragraph},
+                ],
+            }],
+        }],
+    }
+    converted = _json_to_html(payload)
+    assert "<h2>Introduction</h2>" in converted
+    assert "<h2>Results</h2>" in converted
+    assert len(converted.split()) >= 600
