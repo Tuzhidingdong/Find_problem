@@ -1414,6 +1414,12 @@ class LiteratureFetcher:
 
         # html_only is used by publisher diagnostics: it must not query PMC XML,
         # probe OA PDF URLs, reuse a cached PDF, or enter any PDF download route.
+        # Prefer Elsevier's official XML API before PMC/OA discovery, publisher HTML or PDF.
+        if not html_only and not require_pdf:
+            elsevier_result = self._fetch_elsevier_api_xml(clean_doi, storage_dir)
+            if elsevier_result is not None:
+                return elsevier_result
+
         oa_candidates = [] if html_only else self._oa_urls(clean_doi, paper)
         if not html_only:
             self._write_pending_xml(storage_dir, clean_doi)
@@ -1423,12 +1429,6 @@ class LiteratureFetcher:
                 si_status=SIFetchStatus.NOT_FOUND, main_xml_path=self.last_xml_path,
                 method_used="Tier1_PMC_XML",
             )
-
-        # Prefer Elsevier's official XML API before OA discovery, publisher HTML or PDF.
-        if not html_only and not require_pdf:
-            elsevier_result = self._fetch_elsevier_api_xml(clean_doi, storage_dir)
-            if elsevier_result is not None:
-                return elsevier_result
 
         main_bytes: bytes | None = None
         method = ""
