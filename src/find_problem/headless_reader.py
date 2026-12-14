@@ -128,7 +128,7 @@ class HeadlessHTMLReader:
 
             lowered = (html or "").casefold()
             if "__preloaded_state__" in lowered or re.search(
-                r"<script\\b[^>]*\\btype\\s*=\\s*(['\\\"])application/json\\1",
+                r"<script\b[^>]*\btype\b[^>]*application/json",
                 html or "",
                 flags=re.I,
             ):
@@ -148,12 +148,13 @@ class HeadlessHTMLReader:
             pass
 
         cleaned = re.sub(
-            r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\\b[^>]*>.*?</\\1\\s*>",
+            r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
             " ",
             html or "",
             flags=re.I | re.S,
         )
-        return len(re.sub(r"\\s+", " ", unescape(re.sub(r"<[^>]+>", " ", cleaned))).split())
+        plain = unescape(re.sub(r"<[^>]+>", " ", cleaned))
+        return len(re.sub(r"\s+", " ", plain).split())
 
     @staticmethod
     def _route_unneeded_resources(route: Any) -> None:
