@@ -513,35 +513,28 @@ def _json_to_html(node: Any) -> str:
     if isinstance(scalar_text, str) and scalar_text.strip():
         if any(token in normalized_name for token in ("title", "heading")):
             chunks.append(f"<h2>{escape(scalar_text.strip())}</h2>")
-        elif "caption" in normalized_name:
-            chunks.append(
-                f"<figure><figcaption>{escape(scalar_text.strip())}</figcaption></figure>"
-            )
-        elif normalized_name in {"figure", "fig"}:
+        elif "caption" in normalized_name or normalized_name in {"figure", "fig"}:
             chunks.append(
                 f"<figure><figcaption>{escape(scalar_text.strip())}</figcaption></figure>"
             )
         else:
             chunks.append(_safe_fragment(scalar_text))
 
-    for key in (
+    html_keys = {
         "html", "bodyHtml", "body_html", "articleBody", "article_body",
         "fullText", "full_text", "contentHtml", "content_html",
-    ):
+    }
+    for key in html_keys:
         value = node.get(key)
         if isinstance(value, str) and len(value.strip()) >= 100:
             chunks.append(_safe_fragment(value))
 
-    # ScienceDirect's API serializer stores mixed child nodes under "$$".
-    # Plain text on each node is stored in "_"; recurse in source order.
+    # ScienceDirect's serializer stores mixed child nodes under "$$" and
+    # plain text on each node under "_". Recurse through article structure only.
     child_keys = {
         "$$", "paragraphs", "paragraph", "text", "sections", "section",
         "body", "content", "blocks", "items", "article", "articleData",
         "article_data", "data", "payload", "state",
-    }
-    html_keys = {
-        "html", "bodyHtml", "body_html", "articleBody", "article_body",
-        "fullText", "full_text", "contentHtml", "content_html",
     }
     for key, value in node.items():
         if key in {"#", "$", "_", "name", "#name"} or key in html_keys:
@@ -576,7 +569,7 @@ def _embedded_json_fragments(root: _Node) -> list[str]:
 
         if data is None and "__PRELOADED_STATE__" in payload:
             assignment = re.search(
-                r"(?:window\\s*\\.\\s*)?__PRELOADED_STATE__\\s*=",
+                r"(?:window\s*\.\s*)?__PRELOADED_STATE__\s*=",
                 payload,
             )
             if assignment:
@@ -594,8 +587,8 @@ def _embedded_json_fragments(root: _Node) -> list[str]:
             fragments.append(structured)
             continue
 
-        # Some publisher wrappers place the actual articleBody one level deeper
-        # under a provider-specific state object. Preserve only substantive leaves.
+        # Fallback for provider state wrappers whose body keys are nested
+        # below unrelated state containers.
         def visit(value: Any, key: str = "") -> None:
             normalized = re.sub(r"[^a-z0-9_]", "", key.casefold())
             if isinstance(value, str):
@@ -609,75 +602,6 @@ def _embedded_json_fragments(root: _Node) -> list[str]:
             if isinstance(value, dict):
                 for child_key, child_value in value.items():
                     visit(child_value, str(child_key))
-            elif isinstance(value, list):
-                for child in value:
-                    visit(child, key)
-
-        visit(data)
-    return list(dict.fromkeys(fragment for fragment in fragments if fragment.strip()))
-
-
-def _embedded_json_fragments(root: _Node) -> list[str]:
-    wanted_html_keys = {
-        "articlebody", "article_body", "bodyhtml", "body_html",
-        "fulltext", "full_text", "contenthtml", "content_html",
-        "originaltext", "original_text",
-    }
-    fragments: list[str] = []
-    for node in root.walk():
-        if node.tag != "script":
-            continue
-        script_type = node.attrs.get("type", "").casefold()
-        script_id = node.attrs.get("id", "").casefold()
-        payload = "".join(child for child in node.children if isinstance(child, str)).strip()
-        if not payload:
-            continue
-
-        data: Any = None
-        is_preloaded_state = "__PRELOADED_STATE__" in payload
-        if "json" in script_type or script_id in (
-            "article-data", "articledata", "article-json", "articlejson",
-        ):
-            try:
-                data = json.loads(payload)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                data = None
-        elif is_preloaded_state:
-            # ScienceDirect often embeds its hydrated article state in a JavaScript
-            # assignment rather than an application/json script element.
-            assignment = re.search(
-                r"(?:window\s*\.\s*)?__PRELOADED_STATE__\s*=\s*", payload
-            )
-            if assignment:
-                raw = payload[assignment.end():].lstrip()
-                try:
-                    data, _consumed = json.JSONDecoder().raw_decode(raw)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    data = None
-        if data is None:
-            continue
-
-        def visit(value: Any, key: str = "") -> None:
-            normalized = re.sub(r"[^a-z0-9_]", "", key.casefold())
-            if isinstance(value, str):
-                if normalized in wanted_html_keys and len(value.strip()) >= 250:
-                    fragments.append(_safe_fragment(value))
-                return
-            if isinstance(value, dict):
-                for child_key, child_value in value.items():
-                    child_name = str(child_key)
-                    child_norm = re.sub(r"[^a-z0-9_]", "", child_name.casefold())
-                    if child_norm in wanted_html_keys and isinstance(child_value, str):
-                        if len(child_value.strip()) >= 250:
-                            fragments.append(_safe_fragment(child_value))
-                    elif child_norm in {
-                        "body", "sections", "section", "articlebody", "content",
-                        "article", "articledata", "fulltext",
-                    }:
-                        structured = _json_to_html(child_value)
-                        if len(re.sub(r"<[^>]+>", " ", structured)) >= 200:
-                            fragments.append(structured)
-                    visit(child_value, child_name)
             elif isinstance(value, list):
                 for child in value:
                     visit(child, key)
