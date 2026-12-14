@@ -611,3 +611,45 @@ def test_headless_reader_uses_twenty_second_navigation_timeout():
     from find_problem.headless_reader import HeadlessHTMLReader
 
     assert HeadlessHTMLReader().navigation_timeout_ms == 20_000
+
+
+def test_elsevier_nested_application_json_body_passes_article_html_validation():
+    paragraph = (
+        "The calibrated experiment demonstrates a reproducible response under controlled "
+        "conditions, quantifies uncertainty across independent measurements, and compares "
+        "the observed mechanism with established physical models. "
+    ) * 24
+    payload = {
+        "article": {
+            "sections": [
+                {
+                    "#name": "section",
+                    "$$": [
+                        {"#name": "section-title", "_": "Introduction"},
+                        {"#name": "para", "_": paragraph},
+                        {"#name": "section-title", "_": "Results"},
+                        {"#name": "para", "_": paragraph},
+                        {"#name": "para", "_": paragraph},
+                        {"#name": "section-title", "_": "Discussion"},
+                        {"#name": "para", "_": paragraph},
+                    ],
+                }
+            ]
+        }
+    }
+    html = (
+        "<html><body><main id='body'><h1>ScienceDirect article</h1>"
+        "<div class='loading-shell'>Loading article sections</div></main>"
+        "<script type='application/json' id='article-data'>"
+        + json.dumps(payload)
+        + "</script></body></html>"
+    )
+
+    from find_problem.publisher_parsers import parse_publisher_html
+
+    parsed = parse_publisher_html(
+        html, doi="10.1016/probe", minimum_text_chars=2500,
+    )
+    assert parsed is not None
+    assert parsed.word_count >= 600
+    assert is_valid_article_html(html)
