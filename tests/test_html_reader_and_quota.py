@@ -653,3 +653,102 @@ def test_elsevier_nested_application_json_body_passes_article_html_validation():
     assert parsed is not None
     assert parsed.word_count >= 600
     assert is_valid_article_html(html)
+
+def test_wiley_full_text_with_three_password_forms_is_accepted():
+    paragraph = (
+        "The experimental measurements establish a reproducible response under "
+        "independent conditions and quantify uncertainty using calibrated controls. "
+    ) * 100
+    login_forms = "".join(
+        '<div class="account-widget"><form action="/login">'
+        '<label>Institutional access</label><input name="username">'
+        '<input type="password" name="password"><button>Sign in</button>'
+        "</form></div>"
+        for _ in range(3)
+    )
+    html = (
+        "<html><body><header>" + login_forms + "</header>"
+        '<article class="article"><h1>Complete Wiley research article</h1>'
+        "<section><h2>Introduction</h2><p>" + paragraph + "</p></section>"
+        "<section><h2>Methods</h2><p>" + paragraph + "</p></section>"
+        "<section><h2>Results</h2><p>" + paragraph + "</p></section>"
+        "<section><h2>Discussion</h2><p>" + paragraph + "</p></section>"
+        "</article></body></html>"
+    )
+    assert is_valid_article_html(html) is True
+
+
+def test_short_login_form_page_is_rejected():
+    html = (
+        "<html><body><h1>Institutional sign in</h1>"
+        '<form action="/login"><label>Username</label>'
+        '<input name="username"><input type="password" name="password">'
+        "<button>Sign in</button></form></body></html>"
+    )
+    assert is_valid_article_html(html) is False
+
+
+def test_elsevier_sdfe_api_fallback_restores_json_body_with_entitled_token():
+    doi = "10.1016/j.example.2026.12345"
+    pii = "S1234567890123456"
+    landing_url = f"https://www.sciencedirect.com/science/article/pii/{pii}"
+    shell = (
+        "<html><head><title>Original ScienceDirect title</title>"
+        '<script>window.articleConfig = {"entitledToken":"token-abc123"};</script>'
+        "</head><body><article><h1>Abstract only</h1>"
+        "<section><h2>Abstract</h2><p>" + ("Abstract-only text. " * 40)
+        + "</p></section></article></body></html>"
+    )
+    paragraph = (
+        "This section reports calibrated measurements and reproducible observations "
+        "from independent experiments, compares the quantitative response with controls, "
+        "and evaluates uncertainty across the complete study. "
+    ) * 75
+    payload = {
+        "content": [{
+            "#name": "body",
+            "$$": [{
+                "#name": "section",
+                "$$": [
+                    {"#name": "section-title", "_": "Introduction"},
+                    {"#name": "para", "_": paragraph},
+                    {"#name": "section-title", "_": "Experimental results"},
+                    {"#name": "para", "_": paragraph},
+                ],
+            }],
+        }],
+    }
+    api_calls = []
+
+    def handler(url, kwargs):
+        if "/sdfe/arp/pii/" in url:
+            api_calls.append((url, kwargs))
+            return FakeResponse(
+                content=json.dumps(payload).encode("utf-8"),
+                payload=payload, url=url,
+            )
+        return FakeResponse(content=shell.encode("utf-8"), url=landing_url)
+
+    session = RoutingSession(handler)
+    fetcher = LiteratureFetcher(session=session)
+    fetcher._build_public_html_candidates = lambda *_args, **_kwargs: [landing_url]
+    full_html, status, _candidates = fetcher._fetch_public_article_html(doi)
+
+    assert status == "OK"
+    assert full_html is not None
+    assert "<title>Original ScienceDirect title</title>" in full_html
+    assert '<article id="body">' in full_html
+    assert len(full_html.split()) >= 600
+    assert len(api_calls) == 1
+    api_url, kwargs = api_calls[0]
+    assert api_url.startswith(f"https://www.sciencedirect.com/sdfe/arp/pii/{pii}/body?")
+    assert "entitledToken=token-abc123" in api_url
+    assert kwargs["headers"]["Accept"] == "application/json"
+
+
+def test_ssrn_doi_adds_tier1_public_delivery_pdf_without_vpn():
+    session = RoutingSession(metadata_handler)
+    fetcher = LiteratureFetcher(session=session)
+    candidates = fetcher._oa_urls("10.2139/ssrn.7309001")
+    assert "https://papers.ssrn.com/sol3/Delivery.cfm?abstractid=7309001" in candidates
+    assert all("libywn.ucas.ac.cn" not in url for url, _kwargs in session.calls)

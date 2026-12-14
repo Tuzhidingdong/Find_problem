@@ -1126,3 +1126,24 @@ def test_astesj_journal_and_doi_prefix_are_excluded_without_subject_metadata():
 
     assert len(ranked) == 10
     assert all(row["doi"].startswith("10.7777/valid.") for row in ranked)
+
+def test_meeting_abstract_records_are_filtered_before_top_k():
+    from find_problem.search_engine import _is_non_research_record
+
+    assert _is_non_research_record("journal-article", "10.1149/ma2020-01181158mtgabs")
+    assert _is_non_research_record("proceedings-abstract", "10.7777/proceedings")
+    assert _is_non_research_record("meeting-abstract", "10.7777/meeting")
+    assert _is_non_research_record(
+        "journal-article", "10.7777/meeting-journal", "Meeting Abstracts",
+    )
+    assert not _is_non_research_record(
+        "journal-article", "10.7777/regular-article", "Journal of Materials Research",
+    )
+    engine = SearchEngine()
+    record = engine._openalex_record({
+        "doi": "10.7777/venue-abstract",
+        "title": "Vacancy mediated charge transfer in copper oxide",
+        "type": "journal-article",
+        "primary_location": {"source": {"display_name": "Meeting Abstracts"}},
+    })
+    assert record is None
