@@ -769,12 +769,14 @@ def _resolve_blindspots(args: argparse.Namespace) -> int:
         if not isinstance(audit, dict):
             raise ValueError("--scoop-audit must contain a JSON object")
         triage_records = _triage_records(_read_json_file(args.triage)) if args.triage else None
-        from find_problem.fetcher import LiteratureFetcher
+        fetcher = None
+        retry_fetch = bool(getattr(args, "retry_fetch", False))
+        # Triage is deliberately local-only unless the operator opts into another fetch.
+        if not args.triage or retry_fetch:
+            from find_problem.fetcher import LiteratureFetcher
 
-        config = _load_config(getattr(args, "config", "config/sources.yaml"))
-        # Keep the configured WebVPN cookies and heartbeat for automatic HTML resolution.
-        # PDF requests remain explicitly disabled inside _retrieve_competitor_fulltext.
-        fetcher = LiteratureFetcher(config=config)
+            config = _load_config(getattr(args, "config", "config/sources.yaml"))
+            fetcher = LiteratureFetcher(config=config)
         output_dir = Path(args.output_dir).expanduser()
         resolved = resolve_blindspots(
             audit, fulltext_fetcher=fetcher,
@@ -1548,6 +1550,10 @@ def build_parser(handlers: Mapping[str, CommandHandler] | None = None) -> argpar
                          help="legacy compatibility flag; isolated headless HTML is automatic")
     resolve.add_argument("--config", default="config/sources.yaml", help="source configuration YAML")
     resolve.add_argument("--triage", help="JSON list of {doi, category, reason} exclusion decisions")
+    resolve.add_argument(
+        "--retry-fetch", action="store_true",
+        help="also retry full-text retrieval when --triage is supplied",
+    )
     resolve.add_argument("--output-dir", default="runs/blindspot_resolution")
     resolve.set_defaults(handler=defaults["resolve-blindspots"])
 

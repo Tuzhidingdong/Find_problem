@@ -514,14 +514,9 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
     if non_terminal:
         raise ValueError("cannot finalize while hypothesis loops are still active: " + ", ".join(non_terminal))
 
-    report = render_research_dossier(states)
-    report_path = run_dir / "reports" / "research_dossier.md"
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = report_path.with_suffix(report_path.suffix + ".tmp")
-    temporary.write_text(report, encoding="utf-8")
-    temporary.replace(report_path)
-
     survivors: list[tuple[Any, Any, Mapping[str, Any]]] = []
+    scoop_dir = run_dir / "scoop"
+    blind_spot_count = 0
     for state in states:
         if _status(state.status) != "SURVIVED" or not state.finalist_hypothesis_id:
             continue
@@ -532,8 +527,29 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
         )
         if attempt is None:
             continue
-        details = _mapping(getattr(state, "_attempt_details", {})).get(attempt.hypothesis_id, {})
+
+        problem_key = re.sub(
+            r"[^A-Za-z0-9._-]+", "_", str(state.problem_id)
+        ).strip("._-")
+        resolved_path = scoop_dir / (
+            f"{problem_key}__{attempt.hypothesis_id}.resolved.scoop_audit.json"
+        )
+        resolved_audit = (
+            _mapping(_read_json(resolved_path)) if resolved_path.is_file() else {}
+        )
+
+        # The report row and summary now consume the same final resolved audit.
+        details_by_id = dict(_mapping(getattr(state, "_attempt_details", {})))
+        details = dict(_mapping(details_by_id.get(attempt.hypothesis_id, {})))
+        details["scoop_audit"] = dict(resolved_audit)
+        details_by_id[attempt.hypothesis_id] = details
+        state._attempt_details = details_by_id
         survivors.append((state, attempt, _mapping(details)))
+
+        values = resolved_audit.get("blind_spot_dois", [])
+        if isinstance(values, list):
+            blind_spot_count += len(values)
+
     survivors.sort(key=_survivor_key, reverse=True)
 
     top: dict[str, Any] | None = None
@@ -551,27 +567,12 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
             "recommendation": recommendation,
         }
 
-    audits: dict[str, Mapping[str, Any]] = {}
-    scoop_dir = run_dir / "scoop"
-    for path in sorted(scoop_dir.glob("*.scoop_audit.json")):
-        if ".resolved." in path.name:
-            key = path.name.replace(".resolved.scoop_audit.json", "")
-            audits[key] = _mapping(_read_json(path))
-        else:
-            key = path.name.replace(".scoop_audit.json", "")
-            audits.setdefault(key, _mapping(_read_json(path)))
-    blind_spot_dois: set[str] = set()
-    for audit in audits.values():
-        values = audit.get("blind_spot_dois", [])
-        if isinstance(values, list):
-            blind_spot_dois.update(str(item) for item in values if item)
-    if not audits:
-        for state in states:
-            for details in _mapping(getattr(state, "_attempt_details", {})).values():
-                values = _mapping(details).get("scoop_audit", {})
-                dois = _mapping(values).get("blind_spot_dois", [])
-                if isinstance(dois, list):
-                    blind_spot_dois.update(str(item) for item in dois if item)
+    report = render_research_dossier(states)
+    report_path = run_dir / "reports" / "research_dossier.md"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = report_path.with_suffix(report_path.suffix + ".tmp")
+    temporary.write_text(report, encoding="utf-8")
+    temporary.replace(report_path)
 
     summary = {
         "run_id": manifest["run_id"],
@@ -583,7 +584,7 @@ def finalize_run(run_dir: Path) -> dict[str, Any]:
         "top_1_topic": top["topic"] if top else None,
         "total_score": top["total_score"] if top else None,
         "recommendation": top["recommendation"] if top else "HOLD",
-        "remaining_blind_spot_count": len(blind_spot_dois),
+        "remaining_blind_spot_count": blind_spot_count,
         "report_file": str(report_path),
     }
     summary_path = run_dir / "reports" / "research_dossier.summary.json"

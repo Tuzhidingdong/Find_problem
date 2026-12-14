@@ -512,7 +512,7 @@ class SearchEngine:
             while len(records) < limit:
                 params: dict[str, Any] = {
                     "filter": ",".join(filters), "per-page": min(25, limit - len(records)),
-                    "cursor": cursor, "sort": "relevance_score:desc",
+                    "cursor": cursor, "sort": "publication_date:desc",
                 }
                 mailto = (self.config.get("mailto") or os.getenv("CROSSREF_MAILTO")
                           or os.getenv("FIND_PROBLEM_CONTACT_EMAIL"))

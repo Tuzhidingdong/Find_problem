@@ -720,7 +720,7 @@ def test_resolve_blindspots_cdp_and_triage_keep_recent_direct_competitors(tmp_pa
     assert main([
         "resolve-blindspots", "--scoop-audit", str(audit_path),
         "--output", str(output_path), "--cdp-html", "--triage", str(triage_path),
-        "--output-dir", str(tmp_path / "fulltext"),
+        "--retry-fetch", "--output-dir", str(tmp_path / "fulltext"),
     ]) == 0
     resolved = json.loads(output_path.read_text(encoding="utf-8"))
     # --cdp-html is a deprecated compatibility flag; retrieval uses isolated headless HTML.
@@ -1030,6 +1030,61 @@ def test_si_doi_follows_parent_already_confirmed_non_competing():
     assert any(
         row["doi"] == supporting
         and row["parent_doi"] == parent
+        and row["category"] == "si_of_non_competing_parent"
+        for row in resolved["triaged_non_competing"]
+    )
+
+
+
+def test_resolve_blindspots_triage_is_local_only_by_default(tmp_path, monkeypatch):
+    import find_problem.fetcher as fetcher_module
+    import find_problem.scoop_scanner as scanner_module
+
+    parent = "10.7777/off-domain"
+    supporting = parent + ".s001"
+    audit = {
+        "hypothesis_id": "H-local-triage",
+        "target_system": "copper oxide interface",
+        "mechanism": "vacancy mediated electron transfer",
+        "blind_spot_dois": [parent, supporting],
+        "nearest_competitors": [
+            {"doi": parent, "title": "An unrelated numerical computation study",
+             "abstract": "A general numerical method with no material target system.",
+             "journal": "JMCMS", "year": 2018},
+            {"doi": supporting, "title": "Supporting information",
+             "abstract": "Supplementary information for the parent study.",
+             "journal": "JMCMS", "year": 2018},
+        ],
+        "triaged_non_competing": [],
+    }
+    audit_path = tmp_path / "scoop_audit.json"
+    triage_path = tmp_path / "triage.json"
+    output_path = tmp_path / "resolved.json"
+    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+    triage_path.write_text(json.dumps([{
+        "doi": parent, "category": "off_domain",
+        "reason": "The JMCMS numerical-method article is outside the target materials domain.",
+    }]), encoding="utf-8")
+
+    def unexpected_fetcher(**_kwargs):
+        raise AssertionError("local triage must not initialize a full-text fetcher")
+
+    def unexpected_retrieval(*_args, **_kwargs):
+        raise AssertionError("local triage must not start full-text retrieval")
+
+    monkeypatch.setattr(fetcher_module, "LiteratureFetcher", unexpected_fetcher)
+    monkeypatch.setattr(scanner_module, "_retrieve_competitor_fulltext", unexpected_retrieval)
+
+    assert main([
+        "resolve-blindspots", "--scoop-audit", str(audit_path),
+        "--output", str(output_path), "--triage", str(triage_path),
+    ]) == 0
+
+    resolved = json.loads(output_path.read_text(encoding="utf-8"))
+    assert resolved["blind_spot_dois"] == []
+    assert any(row["doi"] == parent for row in resolved["triaged_non_competing"])
+    assert any(
+        row["doi"] == supporting and row["parent_doi"] == parent
         and row["category"] == "si_of_non_competing_parent"
         for row in resolved["triaged_non_competing"]
     )

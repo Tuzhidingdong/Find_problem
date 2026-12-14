@@ -40,6 +40,9 @@ sources:
     base_url: https://api.semanticscholar.org/graph/v1
     api_key_env: SEMANTIC_SCHOLAR_API_KEY
 
+# Optional Elsevier Article Retrieval API key; ELSEVIER_API_KEY environment variable also works.
+elsevier_api_key: null
+
 retrieval:
   download_main_pdf: true
   download_supplementary_information: true

@@ -228,6 +228,24 @@ def is_valid_pmc_xml(content: bytes | bytearray | Path | None) -> bool:
         return False
 
 
+def is_valid_elsevier_fulltext_xml(content: bytes | bytearray | Path | None) -> bool:
+    """Accept Elsevier XML only when its full-text body contains at least 600 words."""
+    try:
+        body = content.read_bytes() if isinstance(content, Path) else bytes(content or b"")
+        if not body.lstrip().startswith(b"<"):
+            return False
+        root = ET.fromstring(body)
+        local_name = lambda tag: str(tag).rsplit("}", 1)[-1].lower()
+        for tag_name in ("originaltext", "body", "bodymatter", "article"):
+            nodes = [node for node in root.iter() if local_name(node.tag) == tag_name]
+            if nodes:
+                text = " ".join(" ".join(node.itertext()) for node in nodes)
+                return len(re.findall(r"\b[\w]+(?:[-'’][\w]+)*\b", text, re.UNICODE)) >= 600
+        return False
+    except (ET.ParseError, OSError, TypeError, ValueError):
+        return False
+
+
 class VpnQuotaLedger:
     """A process-safe UTC-day ledger; only verified WebVPN PDF downloads consume quota."""
 
@@ -804,6 +822,48 @@ class LiteratureFetcher:
             self.last_xml_path = str(target)
             self._pending_pmc_xml = None
 
+    def _fetch_elsevier_api_xml(self, doi: str, output_dir: Path) -> FetchResult | None:
+        """Fetch validated Elsevier XML through its official API when a key is configured."""
+        if identify_publisher(doi) != "elsevier":
+            return None
+        api_key = str(
+            self.config.get("elsevier_api_key") or os.getenv("ELSEVIER_API_KEY") or ""
+        ).strip()
+        if not api_key:
+            return None
+
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target = output_dir / f"{_slug(doi)}.elsevier.xml"
+        if target.is_file() and is_valid_elsevier_fulltext_xml(target):
+            self.last_xml_path = str(target)
+            return FetchResult(
+                doi=doi, main_status=MainFetchStatus.OK,
+                si_status=SIFetchStatus.NOT_FOUND, main_xml_path=str(target),
+                method_used="Tier1_Elsevier_API",
+            )
+
+        url = f"https://api.elsevier.com/content/article/doi/{quote(doi, safe='/')}"
+        try:
+            response = self.session.get(
+                url, headers={"X-ELS-APIKey": api_key, "Accept": "text/xml"},
+                timeout=self.timeout, allow_redirects=True,
+            )
+            body = bytes(getattr(response, "content", b"") or b"")
+            if int(getattr(response, "status_code", 0) or 0) != 200:
+                return None
+            if not is_valid_elsevier_fulltext_xml(body):
+                return None
+        except Exception:
+            return None
+
+        target.write_bytes(body)
+        self.last_xml_path = str(target)
+        return FetchResult(
+            doi=doi, main_status=MainFetchStatus.OK,
+            si_status=SIFetchStatus.NOT_FOUND, main_xml_path=str(target),
+            method_used="Tier1_Elsevier_API",
+        )
+
     def _build_publisher_candidates(self, doi: str) -> list[str]:
         publisher = identify_publisher(doi)
         base = self.proxy_bases.get(publisher)
@@ -1354,6 +1414,12 @@ class LiteratureFetcher:
 
         # html_only is used by publisher diagnostics: it must not query PMC XML,
         # probe OA PDF URLs, reuse a cached PDF, or enter any PDF download route.
+        # Prefer Elsevier's official XML API before PMC/OA discovery, publisher HTML or PDF.
+        if not html_only and not require_pdf:
+            elsevier_result = self._fetch_elsevier_api_xml(clean_doi, storage_dir)
+            if elsevier_result is not None:
+                return elsevier_result
+
         oa_candidates = [] if html_only else self._oa_urls(clean_doi, paper)
         if not html_only:
             self._write_pending_xml(storage_dir, clean_doi)
