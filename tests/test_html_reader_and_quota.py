@@ -13,6 +13,7 @@ from find_problem.fetcher import (
     is_valid_article_html,
 )
 from find_problem.schemas import MainFetchStatus
+from find_problem.search_engine import SearchEngine
 
 
 class FakeResponse:
@@ -85,7 +86,10 @@ def build_fetcher(tmp_path: Path, vpn_handler, *, daily_limit: int = 10):
         session=RoutingSession(metadata_handler),
         vpn_session=vpn,
         min_pdf_bytes=32,
-        config={"vpn": {"daily_limit": daily_limit, "quota_file": str(quota_path)}},
+        config={
+            "vpn": {"daily_limit": daily_limit, "quota_file": str(quota_path)},
+            "retrieval": {"enable_headless_html": False},
+        },
     )
     return fetcher, vpn, vpn_session, quota_path
 
@@ -482,3 +486,128 @@ def test_check_publishers_fails_below_500_words_and_prints_diagnostic(
     )
     rendered = capsys.readouterr().out
     assert "CLOUDFLARE_CHALLENGE(403)" in rendered
+
+
+
+def test_search_engine_uses_clean_api_session_and_omits_default_crossref_mailto(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("CROSSREF_MAILTO", raising=False)
+    monkeypatch.delenv("FIND_PROBLEM_CONTACT_EMAIL", raising=False)
+    engine = SearchEngine(run_root=tmp_path)
+
+    assert engine.session.headers["Accept"] == (
+        "application/json, application/xml;q=0.9, */*;q=0.8"
+    )
+    assert engine.session.headers["User-Agent"] == "Find_problem/0.1"
+    assert "Sec-Fetch-Mode" not in engine.session.headers
+    assert engine._contact_mailto() is None
+
+    class JsonResponse:
+        status_code = 200
+        text = '{"message":{"items":[]}}'
+
+        @staticmethod
+        def json():
+            return {"message": {"items": []}}
+
+    class CaptureSession:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return JsonResponse()
+
+    session = CaptureSession()
+    configured = SearchEngine(session=session, run_root=tmp_path)
+    configured._crossref("materials science", None, None, 5)
+    params = session.calls[0][1]["params"]
+    assert "mailto" not in params
+    assert "support@crossref.org" not in repr(params)
+
+
+def test_openalex_429_uses_exponential_backoff_before_retry(tmp_path, monkeypatch):
+    class Response:
+        def __init__(self, status, payload=None, text=""):
+            self.status_code = status
+            self._payload = payload or {}
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    class RateLimitedSession:
+        def __init__(self):
+            self.responses = [
+                Response(429, text="rate limit"),
+                Response(429, text="still limited"),
+                Response(200, {"results": []}),
+            ]
+            self.calls = 0
+
+        def get(self, *_args, **_kwargs):
+            response = self.responses[self.calls]
+            self.calls += 1
+            return response
+
+    delays = []
+    monkeypatch.setattr("find_problem.search_engine.time.sleep", delays.append)
+    session = RateLimitedSession()
+    engine = SearchEngine(session=session, run_root=tmp_path)
+
+    payload = engine._get_json("OpenAlex", "https://api.openalex.org/works", {"search": "test"})
+
+    assert payload == {"results": []}
+    assert session.calls == 3
+    assert delays == [1, 2]
+
+
+def test_paywall_header_copy_does_not_reject_substantive_acs_webvpn_html():
+    paragraph = (
+        "The experimental measurements establish a reproducible response under controlled "
+        "conditions and quantify uncertainty across independent samples. "
+        + "measurement observation mechanism comparison uncertainty evidence " * 45
+    )
+    body = "".join(
+        f"<section><h2>{heading}</h2><p>{paragraph}</p></section>"
+        for heading in ("Introduction", "Methods", "Results", "Discussion", "Conclusions")
+    )
+    html = (
+        "<html><body><header>Access through your institution</header>"
+        "<article><h1>ACS full-text article</h1>" + body + "</article></body></html>"
+    )
+
+    assert is_valid_article_html(html)
+
+
+def test_mdpi_html_body_is_selected_over_ten_word_html_article_shell():
+    from find_problem.publisher_parsers import parse_publisher_html
+
+    paragraph = (
+        "mdpi_unique_body_token records the experimental observation and its uncertainty. "
+        + "measurement analysis comparison mechanism result discussion evidence " * 32
+    )
+    body = "".join(
+        f'<div class="{"html-p" if index % 2 == 0 else "html-paragraph"}">{paragraph}</div>'
+        for index in range(6)
+    )
+    html = (
+        '<div class="html-article">Ten word header shell with no research body content.</div>'
+        '<div class="html-body"><h1>MDPI article</h1><h2>Results</h2>'
+        + body
+        + "</div>"
+    )
+
+    result = parse_publisher_html(html, doi="10.3390/test.article")
+    assert result is not None
+    assert result.word_count >= 1_000
+    extracted = " ".join(text for _heading, text in result.sections)
+    assert "mdpi_unique_body_token" in extracted
+    assert "Ten word header shell" not in extracted
+
+
+def test_headless_reader_uses_twenty_second_navigation_timeout():
+    from find_problem.headless_reader import HeadlessHTMLReader
+
+    assert HeadlessHTMLReader().navigation_timeout_ms == 20_000

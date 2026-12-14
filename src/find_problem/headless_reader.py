@@ -22,8 +22,8 @@ _AD_HOST_MARKERS = (
 class HeadlessHTMLReader:
     """Render publisher pages in a fresh, non-persistent context with headless forced on."""
 
-    def __init__(self, *, navigation_timeout_ms: int = 8_000) -> None:
-        self.navigation_timeout_ms = min(8_000, max(1_000, int(navigation_timeout_ms)))
+    def __init__(self, *, navigation_timeout_ms: int = 20_000) -> None:
+        self.navigation_timeout_ms = min(20_000, max(1_000, int(navigation_timeout_ms)))
         self.last_diagnostics: list[dict[str, Any]] = []
 
     @staticmethod
@@ -139,11 +139,18 @@ class HeadlessHTMLReader:
         user's Edge process, a persistent profile, or a visible browser window.
         """
         self.last_diagnostics = []
-        urls = list(dict.fromkeys(
+        unique_urls = list(dict.fromkeys(
             str(url).strip()
             for url in candidate_urls
             if isinstance(url, str) and url.strip().startswith(("http://", "https://"))
         ))
+        # Put authenticated UCAS proxy routes ahead of public routes, preserving order.
+        urls = sorted(
+            unique_urls,
+            key=lambda url: (
+                0 if (urlsplit(url).hostname or "").casefold().endswith("ucas.ac.cn") else 1
+            ),
+        )
         if not urls:
             return None, None
         try:
@@ -161,7 +168,7 @@ class HeadlessHTMLReader:
                 timeout_ms = min(timeout_ms, max(1_000, int(float(timeout) * 1000)))
             except (TypeError, ValueError):
                 pass
-        timeout_ms = min(timeout_ms, 8_000)
+        timeout_ms = min(timeout_ms, 20_000)
         cookies = self._cookies_from_vpn_json(vpn_session)
 
         try:
@@ -200,7 +207,7 @@ class HeadlessHTMLReader:
                         context.route("**/*", self._route_unneeded_resources)
                         if cookies:
                             context.add_cookies(cookies)
-                        for url in urls[:30]:
+                        for url in urls[:6]:
                             page = context.new_page()
                             status: int | None = None
                             title: str | None = None
@@ -209,7 +216,7 @@ class HeadlessHTMLReader:
                                 page.set_default_navigation_timeout(timeout_ms)
                                 response = page.goto(
                                     url, wait_until="domcontentloaded",
-                                    timeout=min(timeout_ms, 8_000),
+                                    timeout=min(timeout_ms, 20_000),
                                 )
                                 raw_status = getattr(response, "status", None)
                                 status = int(raw_status) if raw_status is not None else None
@@ -256,7 +263,7 @@ class HeadlessHTMLReader:
                                             );
                                             return !!root && (root.innerText || '').trim().length > 1200;
                                         }""",
-                                        timeout=min(timeout_ms, 8_000),
+                                        timeout=min(timeout_ms, 20_000),
                                     )
                                 except Exception:
                                     # Some publishers expose article text through custom DOM nodes.

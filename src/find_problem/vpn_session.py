@@ -132,6 +132,24 @@ def create_http_session() -> Any:
     return _apply_browser_headers(session)
 
 
+
+def create_api_session() -> Any:
+    """Create a clean standard requests session for scholarly metadata APIs.
+
+    This deliberately avoids curl_cffi impersonation and all browser-navigation headers.
+    """
+    try:
+        import requests  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("The requests package is required for scholarly API access") from exc
+
+    session = requests.Session()
+    session.headers.update({
+        "Accept": "application/json, application/xml;q=0.9, */*;q=0.8",
+        "User-Agent": "Find_problem/0.1",
+    })
+    return session
+
 def _response_text(response: Any) -> str:
     value = getattr(response, "text", "")
     if value:

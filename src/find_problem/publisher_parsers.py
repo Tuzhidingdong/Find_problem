@@ -46,7 +46,7 @@ CONTAINER_SELECTORS: dict[str, tuple[str, ...]] = {
     "oup": (".article-body", ".widget-ArticleFulltext", ".chapter-para", "article"),
     "science": ("#bodymatter", 'section[role="doc-part"]', ".bodySection", "article"),
     "pnas": ("#bodymatter", 'section[role="doc-part"]', ".bodySection", "article"),
-    "mdpi": (".html-article", ".html-body", ".article-content", "article"),
+    "mdpi": (".html-body", "#html-article-body", ".art-body", ".html-article", ".article-content", "article"),
     "frontiers": (".JournalFullText", ".fulltext", ".article-body", "article"),
     "iop": (".article-text", ".article-body", ".article-content", "article"),
     "tandf": (".NLM_article-body", ".article-body", ".article-content", "article"),
@@ -72,6 +72,7 @@ _NOISE_MARKERS = (
 _PARAGRAPH_CLASSES = (
     "chapter-para", "nlm_para", "article-paragraph", "article__para",
     "paragraph", "para", "body-paragraph", "article-body-text",
+    "html-p", "html-paragraph",
 )
 _HEADING_CLASSES = (
     "nlm_sec_title", "section-title", "sec-title", "article-section__title",
@@ -239,25 +240,80 @@ def _is_descendant(node: _Node, ancestor: _Node) -> bool:
     return False
 
 
+def _cleaned_node_text(node: _Node) -> str:
+    """Return text after ignoring navigation and other known non-article nodes."""
+    if _is_noise(node):
+        return ""
+    parts: list[str] = []
+    for child in node.children:
+        if isinstance(child, _Node):
+            value = _cleaned_node_text(child)
+        else:
+            value = child
+        if value:
+            parts.append(value)
+    return re.sub(r"\\s+", " ", " ".join(parts)).strip()
+
+
+def _container_candidate(matches: list[_Node], root: _Node) -> tuple[_Node | None, int]:
+    if len(matches) == 1:
+        candidate = matches[0]
+        return candidate, len(_cleaned_node_text(candidate))
+    common = _common_ancestor(matches)
+    if common is not None and common is not root:
+        return common, len(_cleaned_node_text(common))
+    return None, sum(len(_cleaned_node_text(match)) for match in matches)
+
+
 def _choose_container(root: _Node, publisher: str) -> _Node:
-    for selector in CONTAINER_SELECTORS.get(publisher, CONTAINER_SELECTORS["other"]):
+    """Choose the fullest cleaned article container, ignoring short selector shells."""
+    best_node: _Node | None = None
+    best_matches: list[_Node] | None = None
+    best_length = 0
+
+    selectors = CONTAINER_SELECTORS.get(publisher, CONTAINER_SELECTORS["other"])
+    for selector in selectors:
         matches = _select(root, selector)
         if not matches:
             continue
-        if len(matches) > 1:
-            common = _common_ancestor(matches)
-            if common is not None and common is not root:
-                return common
-            fragment = _Node("__fragment__")
-            fragment.children = matches
-            for match in matches:
-                match.parent = fragment
-            return fragment
-        return matches[0]
+        candidate, text_length = _container_candidate(matches, root)
+        if text_length < 500:
+            continue
+        if text_length > best_length:
+            best_node = candidate
+            best_matches = matches if candidate is None else None
+            best_length = text_length
+
+    if best_node is not None:
+        return best_node
+    if best_matches is not None:
+        fragment = _Node("__fragment__")
+        fragment.children = best_matches
+        for match in best_matches:
+            match.parent = fragment
+        return fragment
+
+    # Generic fallbacks are also measured after noise pruning, not by first match.
     for selector in CONTAINER_SELECTORS["other"]:
         matches = _select(root, selector)
-        if matches:
-            return max(matches, key=lambda item: len(item.text()))
+        if not matches:
+            continue
+        candidate, text_length = _container_candidate(matches, root)
+        if text_length < 500:
+            continue
+        if text_length > best_length:
+            best_node = candidate
+            best_matches = matches if candidate is None else None
+            best_length = text_length
+
+    if best_node is not None:
+        return best_node
+    if best_matches is not None:
+        fragment = _Node("__fragment__")
+        fragment.children = best_matches
+        for match in best_matches:
+            match.parent = fragment
+        return fragment
     return root
 
 

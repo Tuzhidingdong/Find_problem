@@ -15,7 +15,7 @@ from typing import Any, Mapping
 
 from .schemas import NOT_REPORTED, PaperRecord
 from .venue_registry import PREPRINT, TIER_WEIGHTS, VenueRegistry
-from .vpn_session import create_http_session
+from .vpn_session import create_api_session
 
 
 OPENALEX_URL = "https://api.openalex.org/works"
@@ -26,7 +26,6 @@ EUROPE_PMC_URL = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 SEMANTIC_SCHOLAR_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 CHEMRXIV_API_URL = "https://chemrxiv.org/engage/chemrxiv/public-api/v1/items"
-DEFAULT_CROSSREF_MAILTO = "support@crossref.org"
 
 _REVIEW_TITLE_RE = re.compile(r"\b(review|perspective|outlook|progress|roadmap)\b", re.I)
 _NON_RESEARCH_TYPE_RE = re.compile(
@@ -181,25 +180,28 @@ class SearchEngine:
         timeout: float = 25,
     ) -> None:
         self.config = dict(config or {})
-        self.session = session or create_http_session()
+        self.session = session if session is not None else create_api_session()
         self.run_root = Path(run_root)
         self.timeout = timeout
         self.last_errors: dict[str, str] = {}
         self.venue_registry = VenueRegistry(self.config)
 
-    def _contact_mailto(self) -> str:
-        """Resolve an operator-provided contact, with a valid public fallback."""
+    def _contact_mailto(self) -> str | None:
+        """Return only a contact explicitly supplied by the operator."""
         value = (
             self.config.get("mailto")
             or os.getenv("CROSSREF_MAILTO")
             or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
-            or DEFAULT_CROSSREF_MAILTO
         )
-        return str(value).strip()
+        contact = str(value).strip() if value is not None else ""
+        return contact or None
 
-    def _get_json(self, provider: str, url: str, params: Mapping[str, Any],
-                  headers: Mapping[str, str] | None = None) -> Any:
-        attempts = 3 if provider.casefold() == "crossref" else 1
+    def _get_response(self, provider: str, url: str, params: Mapping[str, Any],
+                      headers: Mapping[str, str] | None = None) -> Any:
+        """Fetch an API response, retrying provider rate limits with 1s/2s backoff."""
+        provider_key = provider.casefold()
+        retryable = provider_key.startswith(("openalex", "crossref", "arxiv"))
+        attempts = 3 if retryable else 1
         for attempt in range(attempts):
             response = self.session.get(
                 url, params=params, headers=dict(headers or {}), timeout=self.timeout,
@@ -209,9 +211,14 @@ class SearchEngine:
                 time.sleep(2 ** attempt)
                 continue
             if status != 200:
-                raise RuntimeError(f"HTTP {status}")
-            return response.json()
-        raise RuntimeError("HTTP 429 after 2 retries")
+                detail = str(getattr(response, "text", "") or "")[:120]
+                raise RuntimeError(f"{provider} HTTP {status}: {detail}")
+            return response
+        raise RuntimeError(f"{provider} HTTP 429 after 2 retries")
+
+    def _get_json(self, provider: str, url: str, params: Mapping[str, Any],
+                  headers: Mapping[str, str] | None = None) -> Any:
+        return self._get_response(provider, url, params, headers).json()
 
     def _openalex_record(self, item: Mapping[str, Any]) -> PaperRecord | None:
         doi = normalize_doi(item.get("doi"))
@@ -383,8 +390,10 @@ class SearchEngine:
                 filters.append(f"prefix:{prefix.rstrip('/')}")
             params: dict[str, Any] = {
                 "query.bibliographic": query, "rows": page_size, "cursor": "*",
-                "mailto": self._contact_mailto(),
             }
+            mailto = self._contact_mailto()
+            if mailto:
+                params["mailto"] = mailto
             if filters:
                 params["filter"] = ",".join(filters)
             local: list[PaperRecord] = []
@@ -639,14 +648,12 @@ class SearchEngine:
             f"({anchor_clause}) AND ({' OR '.join(f'all:{term}' for term in optional_terms)})"
             if optional_terms else anchor_clause
         )
-        response = self.session.get(
+        response = self._get_response(
+            "arXiv",
             ARXIV_API_URL,
             params={"search_query": arxiv_query, "start": 0, "max_results": min(limit, 100)},
-            headers={"User-Agent": "find-problem/0.1 (scholarly discovery)"},
-            timeout=self.timeout,
+            headers={"User-Agent": "Find_problem/0.1"},
         )
-        if int(response.status_code) != 200:
-            raise RuntimeError(f"arXiv HTTP {response.status_code}")
         body = getattr(response, "content", b"") or str(getattr(response, "text", "")).encode("utf-8")
         root = ET.fromstring(body)
         ns = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -1011,16 +1018,13 @@ class SearchEngine:
                 )
 
             run_provider("CrossrefPreprints", crossref_preprints)
-            run_provider(
-                "arXiv",
-                lambda: ([record for record in self._arxiv(query, max_results)
-                          if _is_review_like(None, record.title)]
-                         if reviews_only else self._arxiv(query, max_results)),
-            )
-            run_provider(
-                "ChemRxiv",
-                lambda: self._chemrxiv(query, year_from, year_to, max_results, reviews_only),
-            )
+            # Authoritative review discovery must not depend on preprint servers.
+            if not reviews_only:
+                run_provider("arXiv", lambda: self._arxiv(query, max_results))
+                run_provider(
+                    "ChemRxiv",
+                    lambda: self._chemrxiv(query, year_from, year_to, max_results, False),
+                )
         if self.config.get("semantic_scholar_api_key") or os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
             run_provider(
                 "SemanticScholar",
