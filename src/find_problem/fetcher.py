@@ -84,18 +84,18 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     )):
         return False
     password_forms = re.findall(
-        r"<form\\b[^>]*>.*?(?:</form\\s*>|$)", lowered, flags=re.I | re.S,
+        r"<form\b[^>]*>.*?(?:</form\s*>|$)", lowered, flags=re.I | re.S,
     )
     if any(re.search(
-        r"(?:type\\s*=\\s*['\\\"]?password|name\\s*=\\s*['\\\"][^'\\\"]*(?:password|passwd)"
-        r"|\\bpassword\\b|\\bpasswd\\b|密码)",
+        r"(?:type\s*=\s*['\\"]?password|name\s*=\s*['\\"][^'\\"]*(?:password|passwd)"
+        r"|\bpassword\b|\bpasswd\b|密码)",
         form,
         flags=re.I,
     ) for form in password_forms):
         return False
 
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\\b[^>]*>.*?</\\1\\s*>",
+        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
     )
     # Remove common navigation, popup, citation/reference, recommendation, and
@@ -109,22 +109,22 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         r"login[-_ ]?panel|breadcrumbs?"
     )
     cleaned = re.sub(
-        r"<([a-z][a-z0-9]*)\\b(?=[^>]*(?:id|class|role|aria-label|data-testid|data-test)"
-        r"\\s*=\\s*['\\\"][^'\\\"]*(?:" + noise_markers + r")[^'\\\"]*['\\\"])[^>]*>"
-        r".*?</\\1\\s*>",
+        r"<([a-z][a-z0-9]*)\b(?=[^>]*(?:id|class|role|aria-label|data-testid|data-test)"
+        r"\s*=\s*['\\"][^'\\"]*(?:" + noise_markers + r")[^'\\"]*['\\"])[^>]*>"
+        r".*?</\1\s*>",
         " ", cleaned, flags=re.I | re.S,
     )
 
     plain = re.sub(r"<[^>]+>", " ", cleaned)
-    plain = re.sub(r"\\s+", " ", unescape(plain)).strip()
+    plain = re.sub(r"\s+", " ", unescape(plain)).strip()
     words = plain.split()
     word_count = len(words)
 
-    paragraphs = re.findall(r"<p\\b[^>]*>(.*?)</p\\s*>", cleaned, re.I | re.S)
+    paragraphs = re.findall(r"<p\b[^>]*>(.*?)</p\s*>", cleaned, re.I | re.S)
     substantive_paragraphs = []
     for paragraph in paragraphs:
         paragraph_text = re.sub(r"<[^>]+>", " ", paragraph)
-        paragraph_words = re.sub(r"\\s+", " ", unescape(paragraph_text)).strip().split()
+        paragraph_words = re.sub(r"\s+", " ", unescape(paragraph_text)).strip().split()
         if len(paragraph_words) >= 80:
             substantive_paragraphs.append(paragraph_words)
 
@@ -141,12 +141,12 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         return False
 
     has_article_structure = bool(
-        re.search(r"<(?:article|main|section)\\b", cleaned, re.I)
-        or re.search(r"""itemprop\\s*=\\s*["']articleBody["']""", cleaned, re.I)
+        re.search(r"<(?:article|main|section)\b", cleaned, re.I)
+        or re.search(r"""itemprop\s*=\s*["']articleBody["']""", cleaned, re.I)
     )
     heading_texts = [
         re.sub(r"<[^>]+>", " ", match.group(1)).strip().casefold()
-        for match in re.finditer(r"<h[1-6]\\b[^>]*>(.*?)</h[1-6]\\s*>", cleaned, re.I | re.S)
+        for match in re.finditer(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>", cleaned, re.I | re.S)
     ]
     shell_headings = {"abstract", "highlights", "outline", "graphical abstract"}
     non_shell_headings = [

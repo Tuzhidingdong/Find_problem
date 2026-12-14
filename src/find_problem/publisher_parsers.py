@@ -252,7 +252,7 @@ def _cleaned_node_text(node: _Node) -> str:
             value = child
         if value:
             parts.append(value)
-    return re.sub(r"\\s+", " ", " ".join(parts)).strip()
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
 def _container_candidate(matches: list[_Node], root: _Node) -> tuple[_Node | None, int]:

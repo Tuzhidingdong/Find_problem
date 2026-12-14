@@ -274,8 +274,6 @@ class HeadlessHTMLReader:
                                     failure_code = "HTTP_403"
                                 elif status is not None and status >= 400:
                                     failure_code = "VALIDATION_FAILED"
-                                elif self._is_paywall(html):
-                                    failure_code = "PAYWALL"
                                 else:
                                     from .fetcher import is_valid_article_html
                                     if is_valid_article_html(html):
@@ -284,7 +282,10 @@ class HeadlessHTMLReader:
                                             failure_code=None,
                                         )
                                         return html, str(getattr(page, "url", "") or url)
-                                    failure_code = "VALIDATION_FAILED"
+                                    failure_code = (
+                                        "PAYWALL" if self._is_paywall(html)
+                                        else "VALIDATION_FAILED"
+                                    )
                                 self._record(
                                     url=url, http_status=status, page_title=title,
                                     failure_code=failure_code,
