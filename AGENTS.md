@@ -1,7 +1,7 @@
 # Agent instructions
 
 ## Context loading
-- Read `SKILL.md` before conducting or evaluating a research-discovery run.
+- Read `.opencode/skills/find-problem/SKILL.md` before conducting or evaluating a research-discovery run.
 - Read the narrowest relevant module and tests; do not recursively load the whole repository.
 - Treat `schemas.py` as the interchange contract between search/fetch/extraction and audit stages.
 
@@ -9,7 +9,7 @@
 - Keep search, retrieval, extraction, and falsification as separate stages with explicit typed
   inputs/outputs. Do not hide failed retrieval behind inferred or synthesized content.
 - Preserve the six-step protocol, Review-First / latest-literature two-phase entry gate, and all
-  fail-closed provenance requirements in `SKILL.md`.
+  fail-closed provenance requirements in `.opencode/skills/find-problem/SKILL.md`.
 - The execution Agent autonomously generates and screens up to `max_attempts` hypotheses for
   each `UNRESOLVED` problem. After any rejection/block, record its stage and reason and add the
   mechanistic direction to `banned_directions` before proposing a genuinely different route.

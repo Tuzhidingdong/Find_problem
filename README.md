@@ -4,9 +4,15 @@ A standalone Python toolkit for discovering scientifically important research pr
 attempting to falsify candidate explanations before they are promoted as finalists.
 
 The project is intentionally initialized as a small `src/`-layout package. The research protocol
-lives in [`SKILL.md`](SKILL.md); machine-readable interchange contracts live in
+lives in [`.opencode/skills/find-problem/SKILL.md`](.opencode/skills/find-problem/SKILL.md); machine-readable interchange contracts live in
 [`src/find_problem/schemas.py`](src/find_problem/schemas.py). Search/fetch/extraction and audit
 engines are separate implementation stages and are not claimed to be operational in this scaffold.
+
+## 多 Skill 目录约定
+
+仓库支持多个并行 Skill。新增 Skill 时统一放置在
+`.opencode/skills/<skill-name>/SKILL.md`；每个 Skill 目录的 frontmatter
+必须独立声明自己的 `name` 与非空 `description`。
 
 ## Requirements and installation
 
@@ -53,7 +59,7 @@ PDFs, or run artifacts.
 
 ## Research safety contract
 
-Follow the six mandatory gates in `SKILL.md`: anomaly-first framing; quantitative scale and
+Follow the six mandatory gates in `.opencode/skills/find-problem/SKILL.md`: anomaly-first framing; quantitative scale and
 timescale checks; system irreplacability; mandatory adversarial searches; all three finalist gates;
 and fail-closed provenance. Unsupported values are `NOT_REPORTED`; inaccessible resources are
 `ACCESS_FAILED`. Never manufacture citations, measurements, or supplementary-information details.

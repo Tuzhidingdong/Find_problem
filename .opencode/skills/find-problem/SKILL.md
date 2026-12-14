@@ -1,3 +1,8 @@
+---
+name: find-problem
+description: 科研问题发现与对抗性证伪工作流：从权威综述挖掘未解科学问题，经最新文献与施引网络查重，迭代提出科学假设并执行宽网防撞车查新与红队证伪，最终输出可审计的 Research Dossier 立项报告。
+---
+
 # Find_problem — Scientific Problem Discovery & Adversarial Falsification Skill
 
 This Skill is a mandatory operating protocol, not optional guidance. Apply the six steps in order
