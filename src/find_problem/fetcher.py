@@ -84,13 +84,13 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
     )):
         return False
     password_forms = re.findall(
-        r"<form\\b[^>]*>.*?(?:</form\\s*>|$)", lowered, flags=re.I | re.S,
+        r"<form\b[^>]*>.*?(?:</form\s*>|$)", lowered, flags=re.I | re.S,
     )
     if any(re.search(r"(?:password|passwd|密码)", form, flags=re.I) for form in password_forms):
         return False
 
     cleaned = re.sub(
-        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\\b[^>]*>.*?</\\1\\s*>",
+        r"<(script|style|noscript|nav|header|footer|aside|dialog|menu)\b[^>]*>.*?</\1\s*>",
         " ", html, flags=re.I | re.S,
     )
     # Remove common navigation, popup, citation/reference, recommendation, and
@@ -104,9 +104,9 @@ def is_valid_article_html(content: str | bytes | bytearray | None) -> bool:
         r"login[-_ ]?panel|breadcrumbs?"
     )
     cleaned = re.sub(
-        r"""<([a-z][a-z0-9]*)\\b(?=[^>]*(?:id|class|role|aria-label|data-testid|data-test)\\s*=\\s*["'][^"']*(?:"""
+        r"""<([a-z][a-z0-9]*)\b(?=[^>]*(?:id|class|role|aria-label|data-testid|data-test)\s*=\s*["'][^"']*(?:"""
         + noise_markers
-        + r""")[^"']*["'])[^>]*>.*?</\\1\\s*>""",
+        + r""")[^"']*["'])[^>]*>.*?</\1\s*>""",
         " ", cleaned, flags=re.I | re.S,
     )
 
