@@ -36,6 +36,11 @@ _NON_RESEARCH_TYPE_RE = re.compile(
 )
 _MEETING_ABSTRACT_DOI_RE = re.compile(r"mtgabs", re.I)
 _MEETING_ABSTRACT_JOURNAL_RE = re.compile(r"\bmeeting\s+abstracts?\b", re.I)
+_REVIEW_ATTACHMENT_DOI_RE = re.compile(
+    r"(?:/v\d+/(?:decision|review|response)\d*$|"
+    r"/decision(?:\d+)?(?:/|$)|/review\d+$|/response\d+$)",
+    re.I,
+)
 
 
 def _is_non_research_type(metadata_type: Any) -> bool:
