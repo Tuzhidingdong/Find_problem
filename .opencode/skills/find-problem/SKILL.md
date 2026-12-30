@@ -119,10 +119,16 @@ hypothesis.
 1. The default and preferred retrieval path is fully headless HTTP: local cache, PMC XML,
    public publisher full-text HTML (`Tier1_OA_HTML`), then `VpnSession` with a WebVPN cookie JSON
    for `Tier2_WebVPN_HTML`. This default path has a hard zero-WebVPN-PDF policy.
-2. Never launch Edge, create a new Edge profile, or trigger a remote-debugging approval
-   dialog unless the user explicitly asks for it. The execution Agent must not open browser
-   windows on its own initiative.
-3. `--cdp-html` is an opt-in path only after the user has explicitly enabled a debug port
+2. Never open a **visible** browser window, create a visible/persistent Edge profile, take over the
+   user's everyday Edge, trigger a remote-debugging approval dialog, or ask the user to log in
+   manually. The execution Agent must not open browser windows on its own initiative.
+3. An explicitly authorized, **fully background** `headless=True` renderer (Playwright Chromium or
+   hidden Edge with an isolated temporary profile and injected existing WebVPN cookies) is
+   permitted only as an opt-in last resort (`retrieval.enable_headless_print_pdf: true`, e.g.
+   `_elsevier_headless_print_pdf` for `Page.printToPDF` export). It must never use
+   `headless=False`, never call `connect_over_cdp` on a user browser, never print cookie values,
+   and its generated `%PDF-` artifact costs **0 WebVPN PDF quota**.
+4. `--cdp-html` is an opt-in path only after the user has explicitly enabled a debug port
    and authorized the session. It is never a default fallback for missing HTML.
 
 ## Optional rendered publisher HTML through an authorized Edge CDP session
