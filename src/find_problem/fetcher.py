@@ -1864,7 +1864,10 @@ class LiteratureFetcher:
                 return None, []
         launch_kwargs: dict[str, Any] = {
             "headless": True,
-            "args": ["--window-position=-32000,-32000", "--no-first-run", "--disable-sync"],
+            "args": [
+                "--window-position=-32000,-32000", "--no-first-run", "--disable-sync",
+                "--disable-blink-features=AutomationControlled",
+            ],
         }
         executable = str(retrieval_cfg.get("headless_browser_executable") or "") or self._headless_browser_executable()
         if executable:
@@ -1874,7 +1877,16 @@ class LiteratureFetcher:
         with factory() as pw:
             browser = pw.chromium.launch(**launch_kwargs)
             try:
-                context = browser.new_context(accept_downloads=True)
+                context = browser.new_context(
+                    accept_downloads=True,
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+                    ),
+                )
+                context.add_init_script(
+                    "Object.defineProperty(navigator,'webdriver',{get:()=>undefined})"
+                )
                 cookies = []
                 vpn_session = getattr(getattr(self, "vpn", None), "session", None)
                 jar = getattr(vpn_session, "cookies", None)
