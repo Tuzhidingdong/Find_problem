@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import io
+import base64
 import json
 import os
 import random
 import re
 import tarfile
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -1825,6 +1827,138 @@ class LiteratureFetcher:
         if wait > 0:
             time.sleep(wait)
 
+    @staticmethod
+    def _jats_xml_to_print_html(content: str, title: str = "") -> str:
+        """Convert a locally cached PMC/JATS XML article to clean printable HTML."""
+        try:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(content)
+        except Exception:
+            return ""
+        def text_of(node) -> str:
+            return " ".join("".join(node.itertext()).split())
+        body = root.find(".//body")
+        if body is None:
+            return ""
+        chunks: list[str] = []
+        for sec in body.iter("sec"):
+            t = sec.find("title")
+            if t is not None:
+                chunks.append(f"<h2>{escape(text_of(t))}</h2>")
+        for p in body.iter("p"):
+            txt = text_of(p)
+            if txt:
+                chunks.append(f"<p>{escape(txt)}</p>")
+        head = root.find(".//front/article-meta/title-group/article-title")
+        heading = title or (text_of(head) if head is not None else "Article")
+        return f"<h1>{escape(heading)}</h1>" + "\n".join(chunks)
+
+    @staticmethod
+    def _clean_print_html(html_content: str, title: str = "", doi: str = "",
+                          inline_images: bool = True, session: Any | None = None) -> str:
+        """Build a clean self-contained printable HTML document from locally fetched markup."""
+        content = str(html_content or "")
+        if not content.strip():
+            return ""
+        if content.lstrip().startswith("<?xml") or "<article-meta" in content[:4000]:
+            converted = LiteratureFetcher._jats_xml_to_print_html(content, title=title)
+            if converted:
+                content = converted
+        # Best-effort inline image embedding for figures referenced in cached HTML.
+        if inline_images and session is not None and "<img" in content.lower():
+            def _replace(match: re.Match[str]) -> str:
+                tag = match.group(0)
+                src_match = re.search(r'src=["\']([^"\']+)["\']', tag, re.I)
+                if not src_match:
+                    return tag
+                src = unescape(src_match.group(1))
+                if src.startswith("data:"):
+                    return tag
+                try:
+                    response = session.get(src, timeout=20, allow_redirects=True)
+                    body = _response_content(response)
+                    if int(response.status_code) == 200 and body[:4] in (b"\x89PNG", b"\xff\xd8\xff", b"GIF8"):
+                        mime = "image/png" if body[:4] == b"\x89PNG" else "image/jpeg" if body[:4] == b"\xff\xd8\xff" else "image/gif"
+                        data_uri = f"data:{mime};base64,{base64.b64encode(body).decode('ascii')}"
+                        return re.sub(r'src=["\'][^"\']+["\']', f'src="{data_uri}"', tag, count=1, flags=re.I)
+                except Exception:
+                    pass
+                return tag
+            content = re.sub(r"<img\b[^>]*>", _replace, content, flags=re.I)
+        meta = "".join(
+            f'<meta name="{k}" content="{escape(v)}">' for k, v in (("citation_title", title), ("citation_doi", doi)) if v
+        )
+        title_tag = escape(title or doi or "Offline Article")
+        header = (
+            f'<header class="article-meta"><h1>{title_tag}</h1>'
+            + (f'<p class="doi">DOI: {escape(doi)}</p>' if doi else "")
+            + "</header>"
+        )
+        css = """
+        @page { size: A4; margin: 18mm 16mm; }
+        body { font-family: "Times New Roman", Georgia, serif; font-size: 10.5pt; line-height: 1.55; color: #111; }
+        header.article-meta { border-bottom: 1px solid #333; margin-bottom: 14pt; padding-bottom: 8pt; }
+        header.article-meta h1 { font-size: 15pt; line-height: 1.3; margin: 0 0 6pt 0; }
+        .doi { font-size: 9pt; color: #444; margin: 0; }
+        h2 { font-size: 12pt; margin: 14pt 0 6pt 0; }
+        p { margin: 0 0 7pt 0; text-align: justify; }
+        img { max-width: 100%; height: auto; display: block; margin: 10pt auto; }
+        """
+        return (
+            f'<!doctype html><html><head><meta charset="utf-8">{meta}'
+            f"<title>{title_tag}</title><style>{css}</style></head><body>{header}"
+            f'<article id="body">{content}</article></body></html>'
+        )
+
+    def _render_html_to_pdf_offline(
+        self,
+        html_content: str,
+        output_path: Path,
+        *,
+        title: str = "",
+        doi: str = "",
+        inline_images: bool = True,
+        session: Any | None = None,
+        playwright_factory: Any | None = None,
+    ) -> Path:
+        """Render locally fetched HTML/XML to PDF offline; never navigates to a publisher URL.
+
+        Uses Playwright headless=True exclusively with page.set_content(); page.goto() is forbidden.
+        Consumes 0 WebVPN PDF quota and opens no visible window.
+        """
+        clean_html = self._clean_print_html(
+            html_content, title=title, doi=doi, inline_images=inline_images, session=session
+        )
+        if not clean_html:
+            raise ValueError("empty clean printable HTML")
+        factory = playwright_factory
+        if factory is None:
+            try:
+                from playwright.sync_api import sync_playwright as factory
+            except Exception as exc:
+                raise RuntimeError("playwright unavailable") from exc
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        launch_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": ["--window-position=-32000,-32000", "--no-first-run", "--disable-sync"],
+        }
+        executable = self._headless_browser_executable()
+        if executable:
+            launch_kwargs["executable_path"] = executable
+        with factory() as pw:
+            browser = pw.chromium.launch(**launch_kwargs)
+            try:
+                page = browser.new_page()
+                page.set_content(clean_html, wait_until="load")
+                pdf_bytes = bytes(page.pdf(format="A4", print_background=True))
+            finally:
+                browser.close()
+        if not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) < 5_000:
+            raise ValueError("offline HTML render did not produce a verified PDF")
+        output_path.write_bytes(pdf_bytes)
+        return output_path
+
     def _elsevier_headless_print_pdf(
         self,
         doi: str,
@@ -2045,6 +2179,8 @@ class LiteratureFetcher:
         else:
             candidates.extend(self._build_publisher_candidates(doi))
         pii = getattr(self, "_last_resolved_elsevier_pii", None) or ""
+        landing_html = ""
+        landing_url_used = ""
         if publisher == "elsevier" and base != "/" and (pii or doi.lower().startswith("10.1016/")):
             if not pii:
                 pii = self._find_elsevier_pii([doi])
@@ -2053,9 +2189,8 @@ class LiteratureFetcher:
                 landing_resp = self._get(session, landing)
                 if int(getattr(landing_resp, "status_code", 0) or 0) == 200:
                     landing_html = _response_html(landing_resp)
-                    self._last_webvpn_si_urls.extend(
-                        _extract_si_links(landing_html, str(getattr(landing_resp, "url", "") or landing))
-                    )
+                    landing_url_used = str(getattr(landing_resp, "url", "") or landing)
+                    self._last_webvpn_si_urls.extend(_extract_si_links(landing_html, landing_url_used))
                     candidates.extend(_elsevier_pdf_urls_from_html(landing_html, base, pii))
             except Exception:
                 pass
@@ -2087,6 +2222,24 @@ class LiteratureFetcher:
                         return _response_content(response), "OK", candidates + retry_urls
                 except Exception:
                     continue
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        if publisher == "elsevier" and bool(retrieval_cfg.get("enable_offline_html_pdf", True)):
+            html_text, html_state, _ = self._webvpn_fetch_html(doi)
+            if html_text and html_state == "OK":
+                try:
+                    with tempfile.TemporaryDirectory() as tmp_dir:
+                        rendered = self._render_html_to_pdf_offline(
+                            html_text, Path(tmp_dir) / f"{_slug(doi)}.pdf",
+                            title=doi, doi=doi, inline_images=True, session=session,
+                        )
+                        rendered_bytes = rendered.read_bytes()
+                    if rendered_bytes.startswith(b"%PDF-") and len(rendered_bytes) >= 50_000:
+                        return rendered_bytes, "Tier2_Offline_HTML_to_PDF", candidates
+                except Exception:
+                    pass
         if publisher == "elsevier":
             printed, printed_si = self._elsevier_headless_print_pdf(doi)
             if printed_si:
