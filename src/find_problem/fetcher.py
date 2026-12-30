@@ -407,16 +407,53 @@ def _response_html(response: Any) -> str:
     return _response_content(response)[:300_000].decode("utf-8", errors="replace")
 
 
+# UCAS WebVPN resource IDs observed in Tuzhidingdong/chem-literature (core/vpn_session.py).
+# Used only for HTTP-only dynamic prefix discovery; never launches a browser.
+WEBVPN_RESOURCE_MAP: dict[str, int] = {
+    "wiley": 119, "springer": 64, "acs": 86, "elsevier": 100,
+    "rsc": 51, "nature": 47, "science": 28, "iop": 106,
+}
+
+
 def _extract_si_links(html: str, base_url: str) -> list[str]:
     links: list[str] = []
     pattern = r"(?:href|content)=[\"']([^\"']+)[\"']"
     for raw in re.findall(pattern, html, re.I):
         lowered = raw.lower()
-        if any(term in lowered for term in ("suppinfo", "supporting", "suppl", "supplement", "si.pdf", "supplementary")):
+        if any(term in lowered for term in (
+            "suppinfo", "supporting", "suppl", "supplement", "si.pdf", "supplementary",
+            "mmc", "ars.els-cdn.com", "downloadsupplement",
+        )):
             resolved = urljoin(base_url, unescape(raw))
             if resolved.startswith("http") and resolved not in links:
                 links.append(resolved)
     return links
+
+
+def _elsevier_pdf_urls_from_html(html: str, base: str, pii: str = "") -> list[str]:
+    """Derive ScienceDirect PDF endpoints from the page's pdfDownload tokens (chem-literature parity)."""
+    base = str(base or "").rstrip("/") + "/"
+    if not base.strip("/"):
+        return []
+    candidates: list[str] = []
+    idx = html.find("pdfDownload")
+    chunk = html[idx:idx + 600] if idx != -1 else ""
+    md5 = re.search(r'"md5"\s*:\s*"([^"]+)"', chunk)
+    pid = re.search(r'"pid"\s*:\s*"([^"]+)"', chunk)
+    ext = re.search(r'"pdfExtension"\s*:\s*"([^"]+)"', chunk)
+    path = re.search(r'"path"\s*:\s*"([^"]+)"', chunk)
+    resolved_pii = pii or (re.search(r'"pii"\s*:\s*"([A-Za-z0-9]+)"', chunk).group(1)
+                           if re.search(r'"pii"\s*:\s*"([A-Za-z0-9]+)"', chunk) else "")
+    if md5 and pid and resolved_pii:
+        qs = f"?md5={quote(md5.group(1), safe='')}&pid={quote(pid.group(1), safe='')}"
+        route = (path.group(1) if path else "science/article/pii").strip("/")
+        pdf_ext = ext.group(1) if ext else "/pdfft"
+        candidates.append(f"{base}{route}/{resolved_pii}{pdf_ext}{qs}")
+        candidates.append(f"{base}science/article/pii/{resolved_pii}/pdf{qs}")
+    if resolved_pii:
+        candidates.append(f"{base}science/article/pii/{resolved_pii}/pdfft")
+        candidates.append(f"{base}science/article/pii/{resolved_pii}/pdf")
+    return list(dict.fromkeys(candidates))
 
 
 def deproxy_webvpn_url(url: str, proxy_bases: Mapping[str, str] | None = None) -> str:
@@ -602,6 +639,8 @@ class LiteratureFetcher:
         self._last_webvpn_si_urls: list[str] = []
         self._last_resolved_elsevier_pii: str | None = None
         self._elsevier_pii_lookup_doi: str | None = None
+        self._consecutive_429: dict[str, int] = {}
+        self._domain_cooldown_until: dict[str, float] = {}
         self.last_headless_diagnostics: list[dict[str, Any]] = []
         self._last_html_failure_reason: str | None = None
         self._request_lock = threading.Lock()
@@ -809,9 +848,16 @@ class LiteratureFetcher:
         max_retries = max(0, int(retrieval_cfg.get("http_429_max_retries", 3)))
         backoff_base = max(0.1, float(retrieval_cfg.get("http_429_backoff_base_seconds", 2.0)))
         backoff_max = max(backoff_base, float(retrieval_cfg.get("http_429_backoff_max_seconds", 60.0)))
+        max_fails = max(1, int(retrieval_cfg.get("consecutive_429_max_fails", 3)))
+        cooldown = max(0.0, float(retrieval_cfg.get("consecutive_429_cooldown_seconds", 60.0)))
         request_headers = dict(headers) if headers else None
+        key = self._rate_limit_key(url)
         response = None
         for attempt in range(max_retries + 1):
+            with self._request_lock:
+                cooldown_until = self._domain_cooldown_until.get(key, 0.0)
+            if cooldown_until > time.monotonic():
+                time.sleep(cooldown_until - time.monotonic())
             self._wait_for_domain_slot(url)
             kwargs: dict[str, Any] = {
                 "params": params,
@@ -821,7 +867,18 @@ class LiteratureFetcher:
             if request_headers is not None:
                 kwargs["headers"] = request_headers
             response = session.get(url, **kwargs)
-            if int(getattr(response, "status_code", 0) or 0) != 429 or attempt >= max_retries:
+            status = int(getattr(response, "status_code", 0) or 0)
+            if status != 429:
+                with self._request_lock:
+                    self._consecutive_429[key] = 0
+                return response
+            with self._request_lock:
+                fails = self._consecutive_429.get(key, 0) + 1
+                self._consecutive_429[key] = fails
+                if fails >= max_fails and cooldown > 0:
+                    self._domain_cooldown_until[key] = time.monotonic() + cooldown
+                    self._consecutive_429[key] = 0
+            if attempt >= max_retries:
                 return response
             retry_after = self._retry_after_seconds(response)
             exponential = min(backoff_max, backoff_base * (2 ** attempt))
@@ -1736,6 +1793,29 @@ class LiteratureFetcher:
             add(f"{normalized_base}en/content/articlepdf/{year}/{journal}/{suffix}")
         return urls
 
+    def _discover_webvpn_proxy_base(self, publisher: str) -> str:
+        """Resolve a publisher's current WebVPN prefix over plain HTTP (chem-literature parity).
+
+        Uses the UCAS resource visit endpoint and the authenticated HTTP session only;
+        no browser or CDP session is launched.
+        """
+        rid = WEBVPN_RESOURCE_MAP.get(str(publisher or "").casefold())
+        session = getattr(self.vpn, "session", None)
+        if not rid or session is None:
+            return ""
+        visit = f"https://libywn.ucas.ac.cn/user/resource/visit?id={rid}"
+        try:
+            response = self._get(session, visit)
+            final_url = str(getattr(response, "url", "") or "")
+            match = re.search(r"https?://libywn\.ucas\.ac\.cn/(https?)/([^/]+)/", final_url, re.I)
+            if match:
+                base = f"https://libywn.ucas.ac.cn/{match.group(1).lower()}/{match.group(2)}/"
+                self.proxy_bases[publisher.casefold()] = base
+                return base
+        except Exception:
+            pass
+        return ""
+
     def _webvpn_download(self, doi: str) -> tuple[bytes | None, str, list[str]]:
         authenticated = getattr(self, "_webvpn_authenticated", None)
         if authenticated is None:
@@ -1772,6 +1852,22 @@ class LiteratureFetcher:
             ))
         else:
             candidates.extend(self._build_publisher_candidates(doi))
+        pii = getattr(self, "_last_resolved_elsevier_pii", None) or ""
+        if publisher == "elsevier" and base != "/" and (pii or doi.lower().startswith("10.1016/")):
+            if not pii:
+                pii = self._find_elsevier_pii([doi])
+            landing = f"{base}science/article/pii/{pii}" if pii else f"{base}doi/{doi}"
+            try:
+                landing_resp = self._get(session, landing)
+                if int(getattr(landing_resp, "status_code", 0) or 0) == 200:
+                    landing_html = _response_html(landing_resp)
+                    self._last_webvpn_si_urls.extend(
+                        _extract_si_links(landing_html, str(getattr(landing_resp, "url", "") or landing))
+                    )
+                    candidates.extend(_elsevier_pdf_urls_from_html(landing_html, base, pii))
+            except Exception:
+                pass
+        candidates = list(dict.fromkeys(candidates))
         # Optional PNAS route can be configured without inventing UCAS opaque route tokens.
         for url in candidates:
             try:
@@ -1787,6 +1883,18 @@ class LiteratureFetcher:
                         return body, "OK", candidates
             except Exception:
                 continue
+        refreshed_base = self._discover_webvpn_proxy_base(publisher)
+        if refreshed_base and refreshed_base.rstrip("/") != base.rstrip("/"):
+            retry_urls = [f"{refreshed_base}doi/pdf/{doi}"]
+            if pii:
+                retry_urls.append(f"{refreshed_base}science/article/pii/{pii}/pdfft")
+            for url in retry_urls:
+                try:
+                    response = self._get(session, url)
+                    if int(response.status_code) == 200 and is_valid_pdf(_response_content(response), self.min_pdf_bytes):
+                        return _response_content(response), "OK", candidates + retry_urls
+                except Exception:
+                    continue
         return None, "ACCESS_FAILED", candidates
 
     def _cached_result(
