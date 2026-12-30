@@ -1880,6 +1880,16 @@ class LiteratureFetcher:
                 jar = getattr(vpn_session, "cookies", None)
                 if jar is not None:
                     try:
+                        nested = getattr(jar, "jar", None)
+                        if nested is not None:
+                            for cookie in nested:
+                                cookies.append({
+                                    "name": cookie.name,
+                                    "value": cookie.value,
+                                    "domain": cookie.domain,
+                                    "path": cookie.path or "/",
+                                    "secure": bool(cookie.secure),
+                                })
                         domains = getattr(jar, "_cookies", None)
                         if isinstance(domains, dict):
                             for domain, paths in domains.items():
