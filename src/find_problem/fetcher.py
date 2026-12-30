@@ -1881,6 +1881,7 @@ class LiteratureFetcher:
                 if jar is not None:
                     try:
                         nested = getattr(jar, "jar", None)
+                        domains = getattr(jar, "_cookies", None)
                         if nested is not None:
                             for cookie in nested:
                                 cookies.append({
@@ -1890,8 +1891,7 @@ class LiteratureFetcher:
                                     "path": cookie.path or "/",
                                     "secure": bool(cookie.secure),
                                 })
-                        domains = getattr(jar, "_cookies", None)
-                        if isinstance(domains, dict):
+                        elif isinstance(domains, dict):
                             for domain, paths in domains.items():
                                 for path_key, names in paths.items():
                                     for name, cookie in names.items():
