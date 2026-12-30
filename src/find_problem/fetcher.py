@@ -1793,6 +1793,154 @@ class LiteratureFetcher:
             add(f"{normalized_base}en/content/articlepdf/{year}/{journal}/{suffix}")
         return urls
 
+    @staticmethod
+    def _headless_browser_executable() -> str:
+        """Locate an installed Edge/Chromium binary for hidden headless rendering only."""
+        candidates = (
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        )
+        for path in candidates:
+            if Path(path).is_file():
+                return path
+        return ""
+
+    def _wait_headless_slot(self, key: str) -> None:
+        """Apply conservative Elsevier pacing before a hidden headless print job."""
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        with self._request_lock:
+            cooldown_until = self._domain_cooldown_until.get(key, 0.0)
+            previous = self._last_request_at.get(key)
+            min_interval = max(0.0, float(retrieval_cfg.get("domain_min_interval_seconds", 16.0)))
+            jitter = max(0.0, float(retrieval_cfg.get("domain_jitter_seconds", 8.0)))
+            wait = max(
+                cooldown_until - time.monotonic(),
+                (previous + min_interval + random.uniform(0.0, jitter) - time.monotonic())
+                if previous is not None else 0.0,
+            )
+            self._last_request_at[key] = time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+
+    def _elsevier_headless_print_pdf(
+        self,
+        doi: str,
+        *,
+        landing_url: str | None = None,
+        playwright_factory: Any | None = None,
+        min_pdf_bytes: int = 50_000,
+    ) -> tuple[bytes | None, list[str]]:
+        """Opt-in, fully hidden headless rendering to PDF for Elsevier HTML (0 WebVPN PDF quota).
+
+        Hard constraints enforced here:
+        - headless=True is mandatory; visible windows/popups are never opened;
+        - never attaches over CDP to a user's everyday browser/profile;
+        - WebVPN cookies are injected from the configured VpnSession without logging values;
+        - only a verified %PDF- artifact above min_pdf_bytes is returned.
+        """
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        if not bool(retrieval_cfg.get("enable_headless_print_pdf", False)):
+            return None, []
+        key = "publisher:elsevier"
+        self._wait_headless_slot(key)
+        pii = getattr(self, "_last_resolved_elsevier_pii", None) or self._find_elsevier_pii([doi])
+        base = str(self.proxy_bases.get("elsevier") or "").rstrip("/") + "/"
+        url = landing_url
+        if not url and base.strip("/") and pii:
+            url = f"{base}science/article/pii/{pii}"
+        if not url:
+            url = f"https://doi.org/{doi}"
+        factory = playwright_factory
+        if factory is None:
+            try:
+                from playwright.sync_api import sync_playwright as factory
+            except Exception:
+                return None, []
+        launch_kwargs: dict[str, Any] = {
+            "headless": True,
+            "args": ["--window-position=-32000,-32000", "--no-first-run", "--disable-sync"],
+        }
+        executable = str(retrieval_cfg.get("headless_browser_executable") or "") or self._headless_browser_executable()
+        if executable:
+            launch_kwargs["executable_path"] = executable
+        pdf_bytes: bytes | None = None
+        si_links: list[str] = []
+        with factory() as pw:
+            browser = pw.chromium.launch(**launch_kwargs)
+            try:
+                context = browser.new_context(accept_downloads=True)
+                cookies = []
+                vpn_session = getattr(getattr(self, "vpn", None), "session", None)
+                jar = getattr(vpn_session, "cookies", None)
+                if jar is not None:
+                    try:
+                        for cookie in jar:
+                            cookies.append({
+                                "name": cookie.name,
+                                "value": cookie.value,
+                                "domain": cookie.domain,
+                                "path": cookie.path or "/",
+                                "secure": bool(cookie.secure),
+                            })
+                    except Exception:
+                        cookies = []
+                if cookies:
+                    context.add_cookies(cookies)
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+                page.wait_for_timeout(int(retrieval_cfg.get("headless_settle_ms", 8000)))
+                scroll_step = int(retrieval_cfg.get("headless_scroll_step_px", 1200))
+                total = min(int(page.evaluate("document.body ? document.body.scrollHeight : 0") or 0), 45000)
+                for y in range(0, total + scroll_step, scroll_step):
+                    page.evaluate("(y) => window.scrollTo(0, y)", y)
+                    page.wait_for_timeout(120)
+                page.evaluate("window.scrollTo(0, 0)")
+                page.evaluate("""() => {
+                    for (const sheet of Array.from(document.styleSheets)) {
+                        try {
+                            const rules = Array.from(sheet.cssRules || []);
+                            for (let i = rules.length - 1; i >= 0; i--) {
+                                if (rules[i].type === CSSRule.MEDIA_RULE && /print/i.test(rules[i].conditionText || '')) {
+                                    sheet.deleteRule(i);
+                                }
+                            }
+                        } catch (e) {}
+                    }
+                    for (const sel of ['header', 'footer', '#gh-cnt', '.Toolbar', '.TableOfContents',
+                                       '.RelatedContent', '.RecommendedArticles', '#onetrust-consent-sdk']) {
+                        document.querySelectorAll(sel).forEach(el => el.style.display = 'none');
+                    }
+                }""")
+                si_links = list(page.evaluate(
+                    "Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
+                    ".filter(h => /mmc|ars\\.els-cdn\\.com/i.test(h))"
+                ) or [])
+                pdf_bytes = bytes(page.pdf(
+                    print_background=True,
+                    prefer_css_page_size=True,
+                    margin={"top": "0.4in", "bottom": "0.4in", "left": "0.4in", "right": "0.4in"},
+                ))
+            finally:
+                browser.close()
+        if not pdf_bytes or not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) < min_pdf_bytes:
+            with self._request_lock:
+                fails = self._consecutive_429.get(key, 0) + 1
+                self._consecutive_429[key] = fails
+                if fails >= int(retrieval_cfg.get("consecutive_429_max_fails", 3)):
+                    self._domain_cooldown_until[key] = time.monotonic() + float(
+                        retrieval_cfg.get("consecutive_429_cooldown_seconds", 60.0)
+                    )
+            return None, si_links
+        with self._request_lock:
+            self._consecutive_429[key] = 0
+        return pdf_bytes, si_links
+
     def _discover_webvpn_proxy_base(self, publisher: str) -> str:
         """Resolve a publisher's current WebVPN prefix over plain HTTP (chem-literature parity).
 
@@ -1895,6 +2043,12 @@ class LiteratureFetcher:
                         return _response_content(response), "OK", candidates + retry_urls
                 except Exception:
                     continue
+        if publisher == "elsevier":
+            printed, printed_si = self._elsevier_headless_print_pdf(doi)
+            if printed_si:
+                self._last_webvpn_si_urls.extend(printed_si)
+            if printed:
+                return printed, "Tier2_Headless_Print", candidates
         return None, "ACCESS_FAILED", candidates
 
     def _cached_result(
