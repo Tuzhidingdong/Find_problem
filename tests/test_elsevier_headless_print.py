@@ -117,6 +117,29 @@ def test_headless_print_enforces_headless_injects_cookies_and_uses_zero_quota(tm
     assert VpnQuotaLedger(str(tmp_path / "quota.json"), 10).remaining() == 10
 
 
+def test_headless_print_injects_requests_cookiejar_cookies(tmp_path: Path):
+    pdf_body = b"%PDF-1.7\n" + (b"requests cookiejar headless print " * 4000)
+    record: dict[str, Any] = {}
+    browser = FakeBrowser(pdf_body)
+    pw = FakePlaywright(browser, record)
+    jar = SimpleNamespace(_cookies={
+        ".libywn.ucas.ac.cn": {
+            "/": {"wras_session": SimpleNamespace(value="secret", path="/", secure=True)}
+        }
+    })
+    fake_vpn = SimpleNamespace(session=SimpleNamespace(cookies=jar), ensure_authenticated=lambda: True)
+    fetcher = LiteratureFetcher(config=_config(tmp_path), vpn_session=fake_vpn)
+    result, _ = fetcher._elsevier_headless_print_pdf(
+        "10.1016/j.ijggc.2012.10.001",
+        landing_url="https://example.org/article",
+        playwright_factory=lambda: pw,
+        min_pdf_bytes=50_000,
+    )
+    assert result == pdf_body
+    assert browser.context.injected_cookies[0]["name"] == "wras_session"
+    assert browser.context.injected_cookies[0]["domain"] == ".libywn.ucas.ac.cn"
+
+
 def test_headless_print_rejects_unverified_short_output(tmp_path: Path):
     record: dict[str, Any] = {}
     browser = FakeBrowser(b"<html>login</html>")

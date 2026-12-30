@@ -1880,14 +1880,36 @@ class LiteratureFetcher:
                 jar = getattr(vpn_session, "cookies", None)
                 if jar is not None:
                     try:
-                        for cookie in jar:
-                            cookies.append({
-                                "name": cookie.name,
-                                "value": cookie.value,
-                                "domain": cookie.domain,
-                                "path": cookie.path or "/",
-                                "secure": bool(cookie.secure),
-                            })
+                        domains = getattr(jar, "_cookies", None)
+                        if isinstance(domains, dict):
+                            for domain, paths in domains.items():
+                                for path_key, names in paths.items():
+                                    for name, cookie in names.items():
+                                        cookies.append({
+                                            "name": name,
+                                            "value": getattr(cookie, "value", ""),
+                                            "domain": domain,
+                                            "path": getattr(cookie, "path", None) or path_key or "/",
+                                            "secure": bool(getattr(cookie, "secure", False)),
+                                        })
+                        else:
+                            for cookie in jar:
+                                if isinstance(cookie, str):
+                                    cookies.append({
+                                        "name": cookie,
+                                        "value": jar.get(cookie, ""),
+                                        "domain": ".libywn.ucas.ac.cn",
+                                        "path": "/",
+                                        "secure": True,
+                                    })
+                                else:
+                                    cookies.append({
+                                        "name": cookie.name,
+                                        "value": cookie.value,
+                                        "domain": cookie.domain,
+                                        "path": cookie.path or "/",
+                                        "secure": bool(cookie.secure),
+                                    })
                     except Exception:
                         cookies = []
                 if cookies:
