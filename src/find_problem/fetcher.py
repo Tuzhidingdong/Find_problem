@@ -824,8 +824,9 @@ class LiteratureFetcher:
             if int(getattr(response, "status_code", 0) or 0) != 429 or attempt >= max_retries:
                 return response
             retry_after = self._retry_after_seconds(response)
-            exponential = backoff_base * (2 ** attempt)
-            delay = min(backoff_max, max(exponential, retry_after or 0.0))
+            exponential = min(backoff_max, backoff_base * (2 ** attempt))
+            # Retry-After is a server instruction; cap only the local exponential delay.
+            delay = max(exponential, retry_after or 0.0)
             time.sleep(delay)
         return response
 
@@ -993,6 +994,16 @@ class LiteratureFetcher:
         if paper is not None:
             candidates.extend(_as_urls(paper.open_access_pdf))
             candidates.extend(_as_urls(paper.urls))
+
+        publisher = identify_publisher(doi)
+        if publisher == "pnas":
+            candidates.append(f"https://www.pnas.org/doi/pdf/{quote(doi, safe='/')}")
+        ssrn_match = re.fullmatch(r"10\.2139/ssrn\.(\d+)", normalize_doi(doi), re.I)
+        if ssrn_match:
+            candidates.append(
+                "https://papers.ssrn.com/sol3/Delivery.cfm"
+                f"?abstractid={ssrn_match.group(1)}"
+            )
 
         try:
             response = self._get(
