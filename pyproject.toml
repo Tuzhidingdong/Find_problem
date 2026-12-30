@@ -14,6 +14,7 @@ dependencies = [
   "requests>=2.31",
   "PyYAML>=6.0",
   "pypdf>=5.0",
+  "curl_cffi>=0.7",
 ]
 
 [project.optional-dependencies]

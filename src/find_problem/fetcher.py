@@ -1,17 +1,23 @@
 """Fail-closed article acquisition with isolated headless HTML and gated PDF paths."""
 from __future__ import annotations
 
+import io
 import json
 import os
+import random
 import re
+import tarfile
+import threading
+import time
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html import escape, unescape
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from .headless_reader import HeadlessHTMLReader
 from .schemas import (
@@ -598,6 +604,12 @@ class LiteratureFetcher:
         self._elsevier_pii_lookup_doi: str | None = None
         self.last_headless_diagnostics: list[dict[str, Any]] = []
         self._last_html_failure_reason: str | None = None
+        self._request_lock = threading.Lock()
+        self._last_request_at: dict[str, float] = {}
+        self._curl_session_obj: Any | None = None
+        self._curl_session_attempted = False
+        self._last_mendeley_dataset_refs: list[tuple[str, str | None]] = []
+        self._last_mendeley_file_names: dict[str, str] = {}
 
     def _headless_failure_reason(self) -> str | None:
         for diagnostic in reversed(self.last_headless_diagnostics):
@@ -619,34 +631,73 @@ class LiteratureFetcher:
         *,
         include_vpn: bool,
     ) -> tuple[list[str], bool]:
-        """Try canonical public SI URLs first; VPN PDF quota is the final fallback."""
+        """Download public SI first; Mendeley public files never use WebVPN quota."""
         raw_urls = [str(item).strip() for item in candidates if str(item).strip()]
-        pairs: list[tuple[str, str]] = []
+        for raw in raw_urls:
+            self._remember_mendeley_dataset_refs(raw)
+        mendeley_urls = self._mendeley_data_file_urls()
+        pairs: list[tuple[str, str, bool]] = []
         for raw in raw_urls:
             public_url = deproxy_webvpn_url(raw, self.proxy_bases)
             if not public_url.startswith(("https://", "http://")):
                 continue
             if not any(existing[0] == public_url for existing in pairs):
-                pairs.append((public_url, raw))
+                pairs.append((public_url, raw, False))
+        for url in mendeley_urls:
+            if url.startswith(("https://", "http://")) and not any(
+                existing[0] == url for existing in pairs
+            ):
+                pairs.append((url, url, True))
+
         saved: list[str] = []
         attempted = False
-        for index, (url, raw_url) in enumerate(pairs, start=1):
+
+        def verified_extension(body: bytes, url: str) -> str | None:
+            if is_valid_pdf(body, self.min_pdf_bytes):
+                return ".pdf"
+            if len(body) >= self.min_pdf_bytes and body.startswith(b"PK"):
+                name = self._last_mendeley_file_names.get(url, "")
+                if not name:
+                    name = Path(unquote(urlsplit(url).path)).name
+                suffix = Path(name).suffix.lower()
+                return suffix if suffix in {
+                    ".zip", ".xlsx", ".xls", ".xlsm", ".docx", ".pptx", ".odt",
+                } else ".zip"
+            return None
+
+        for index, (url, raw_url, is_mendeley) in enumerate(pairs, start=1):
             attempted = True
             public_succeeded = False
-            # Do not leak a WebVPN host/path token to the public requests session.
             public_host = (urlsplit(url).hostname or "").lower()
             if public_host != "libywn.ucas.ac.cn":
                 try:
                     response = self._get(self.session, url)
                     body = _response_content(response)
-                    if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
-                        target = storage_dir / f"{_slug(doi)}_SI_{index}.pdf"
+                    extension = (
+                        verified_extension(body, url)
+                        if int(getattr(response, "status_code", 0) or 0) == 200
+                        else None
+                    )
+                    if extension is None and int(getattr(response, "status_code", 0) or 0) == 403:
+                        curl_session = self._curl_cffi_session()
+                        if curl_session is not None:
+                            response = self._get(
+                                curl_session, url, headers=self._browser_headers(url),
+                            )
+                            body = _response_content(response)
+                            extension = (
+                                verified_extension(body, url)
+                                if int(getattr(response, "status_code", 0) or 0) == 200
+                                else None
+                            )
+                    if extension:
+                        target = storage_dir / f"{_slug(doi)}_SI_{index}{extension}"
                         target.write_bytes(body)
                         saved.append(str(target))
                         public_succeeded = True
                 except Exception:
                     pass
-            if public_succeeded or not include_vpn:
+            if public_succeeded or is_mendeley or not include_vpn:
                 continue
 
             vpn_http = getattr(self.vpn, "session", None)
@@ -675,101 +726,382 @@ class LiteratureFetcher:
                 try:
                     response = self._get(vpn_http, vpn_url)
                     body = _response_content(response)
-                    if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
-                        ledger.record_success(reservation_day)
-                        target = storage_dir / f"{_slug(doi)}_SI_{index}.pdf"
-                        target.write_bytes(body)
-                        saved.append(str(target))
-                        break
+                    if int(getattr(response, "status_code", 0) or 0) == 200:
+                        extension = verified_extension(body, vpn_url)
+                        if extension:
+                            ledger.record_success(reservation_day)
+                            target = storage_dir / f"{_slug(doi)}_SI_{index}{extension}"
+                            target.write_bytes(body)
+                            saved.append(str(target))
+                            break
                 except Exception:
                     continue
         return saved, attempted
 
-    def _get(self, session: Any, url: str, *, params: Mapping[str, Any] | None = None) -> Any:
-        return session.get(url, params=params, timeout=self.timeout, allow_redirects=True)
+    def _rate_limit_key(self, url: str) -> str:
+        value = str(url or "")
+        lowered = value.casefold()
+        for publisher, base in self.proxy_bases.items():
+            proxy = str(base or "").strip()
+            if proxy and lowered.startswith(proxy.casefold()):
+                return f"publisher:{publisher.casefold()}"
+        host = (urlsplit(value).hostname or "").casefold()
+        if host.endswith(("sciencedirect.com", "elsevier.com", "cell.com", "thelancet.com")):
+            return "publisher:elsevier"
+        return host or "unknown"
+
+    def _wait_for_domain_slot(self, url: str) -> None:
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        min_interval = max(0.0, float(retrieval_cfg.get("domain_min_interval_seconds", 3.0)))
+        jitter = max(0.0, float(retrieval_cfg.get("domain_jitter_seconds", 2.0)))
+        if min_interval <= 0 and jitter <= 0:
+            return
+        key = self._rate_limit_key(url)
+        with self._request_lock:
+            now = time.monotonic()
+            previous = self._last_request_at.get(key)
+            if previous is not None:
+                wait = previous + min_interval + random.uniform(0.0, jitter) - now
+                if wait > 0:
+                    time.sleep(wait)
+            self._last_request_at[key] = time.monotonic()
+
+    @staticmethod
+    def _retry_after_seconds(response: Any) -> float | None:
+        headers = getattr(response, "headers", {}) or {}
+        value = None
+        try:
+            value = next(
+                (item for key, item in headers.items() if str(key).casefold() == "retry-after"),
+                None,
+            )
+        except Exception:
+            value = None
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(str(value).strip()))
+        except (TypeError, ValueError):
+            try:
+                parsed = parsedate_to_datetime(str(value).strip())
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return max(0.0, (parsed - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+    def _get(
+        self,
+        session: Any,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Rate-limited GET with bounded Retry-After-aware exponential 429 recovery."""
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        max_retries = max(0, int(retrieval_cfg.get("http_429_max_retries", 3)))
+        backoff_base = max(0.1, float(retrieval_cfg.get("http_429_backoff_base_seconds", 2.0)))
+        backoff_max = max(backoff_base, float(retrieval_cfg.get("http_429_backoff_max_seconds", 60.0)))
+        request_headers = dict(headers) if headers else None
+        response = None
+        for attempt in range(max_retries + 1):
+            self._wait_for_domain_slot(url)
+            kwargs: dict[str, Any] = {
+                "params": params,
+                "timeout": self.timeout,
+                "allow_redirects": True,
+            }
+            if request_headers is not None:
+                kwargs["headers"] = request_headers
+            response = session.get(url, **kwargs)
+            if int(getattr(response, "status_code", 0) or 0) != 429 or attempt >= max_retries:
+                return response
+            retry_after = self._retry_after_seconds(response)
+            exponential = backoff_base * (2 ** attempt)
+            delay = min(backoff_max, max(exponential, retry_after or 0.0))
+            time.sleep(delay)
+        return response
+
+    def _curl_cffi_session(self) -> Any | None:
+        """Lazily create a Chrome-impersonating curl_cffi session when installed."""
+        if self._curl_session_attempted:
+            return self._curl_session_obj
+        self._curl_session_attempted = True
+        retrieval_cfg = (
+            self.config.get("retrieval")
+            if isinstance(self.config.get("retrieval"), dict) else {}
+        )
+        impersonate = str(retrieval_cfg.get("curl_cffi_impersonate", "chrome"))
+        try:
+            from curl_cffi import requests as curl_requests
+            self._curl_session_obj = curl_requests.Session(impersonate=impersonate)
+        except Exception:
+            self._curl_session_obj = None
+        return self._curl_session_obj
+
+    @staticmethod
+    def _browser_headers(url: str) -> dict[str, str]:
+        parts = urlsplit(url)
+        origin = f"{parts.scheme or 'https'}://{parts.netloc}" if parts.netloc else "https://doi.org"
+        return {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": origin + "/",
+        }
+
+    @staticmethod
+    def _pmcid_from_text(value: Any) -> str | None:
+        text_value = (
+            bytes(value).decode("utf-8", errors="replace")
+            if isinstance(value, (bytes, bytearray)) else str(value or "")
+        )
+        match = re.search(r"\b(PMC\d{4,})\b", text_value, re.I)
+        return match.group(1).upper() if match else None
+
+    def _extract_pdf_from_pmc_archive(self, body: bytes) -> bytes | None:
+        """Extract a verified PDF from a PMC OA tar/tar.gz package."""
+        if not body:
+            return None
+        try:
+            with tarfile.open(fileobj=io.BytesIO(body), mode="r:*") as archive:
+                for member in archive.getmembers():
+                    if not member.isfile() or not member.name.casefold().endswith(".pdf"):
+                        continue
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        continue
+                    candidate = stream.read()
+                    if is_valid_pdf(candidate, self.min_pdf_bytes):
+                        return candidate
+        except (tarfile.TarError, OSError, EOFError, ValueError):
+            return None
+        return None
+
+    @staticmethod
+    def _extract_mendeley_dataset_refs(value: Any) -> list[tuple[str, str | None]]:
+        text_value = (
+            bytes(value).decode("utf-8", errors="replace")
+            if isinstance(value, (bytes, bytearray)) else str(value or "")
+        )
+        found: list[tuple[str, str | None]] = []
+        patterns = (
+            r"https?://(?:www\.)?data\.mendeley\.com/(?:public-api/)?datasets/([a-z0-9]{10})(?:/(\d+))?",
+            r"\b10\.17632/([a-z0-9]{10})(?:\.(\d+))?\b",
+        )
+        for pattern in patterns:
+            for match in re.finditer(pattern, text_value, re.I):
+                item = (
+                    match.group(1).lower(),
+                    match.group(2) if match.lastindex and match.lastindex >= 2 else None,
+                )
+                if item not in found:
+                    found.append(item)
+        return found
+
+    def _remember_mendeley_dataset_refs(self, value: Any) -> None:
+        for item in self._extract_mendeley_dataset_refs(value):
+            if item not in self._last_mendeley_dataset_refs:
+                self._last_mendeley_dataset_refs.append(item)
+
+    def _mendeley_data_file_urls(self) -> list[str]:
+        """Resolve public Mendeley dataset file links without OAuth/private endpoints."""
+        if not self._last_mendeley_dataset_refs:
+            return []
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "Find_problem/0.1 (public open-access research downloader)",
+        }
+        result: list[str] = []
+        for dataset_id, linked_version in self._last_mendeley_dataset_refs:
+            base = f"https://data.mendeley.com/public-api/datasets/{dataset_id}"
+            version = linked_version
+            metadata: dict[str, Any] = {}
+            try:
+                response = self._get(self.session, base, headers=headers)
+                if int(getattr(response, "status_code", 0) or 0) == 200:
+                    payload = response.json()
+                    if isinstance(payload, dict):
+                        metadata = payload
+                        raw_version = (
+                            payload.get("version") or payload.get("latestVersion")
+                            or payload.get("latest_version") or payload.get("currentVersion")
+                        )
+                        if isinstance(raw_version, dict):
+                            raw_version = raw_version.get("version")
+                        if raw_version is not None:
+                            version = str(raw_version)
+            except Exception:
+                metadata = {}
+
+            params: dict[str, Any] = {"folder_id": "root"}
+            if version:
+                params["version"] = version
+            files: Any = []
+            try:
+                response = self._get(
+                    self.session, base + "/files", params=params, headers=headers,
+                )
+                if int(getattr(response, "status_code", 0) or 0) == 200:
+                    files = response.json()
+            except Exception:
+                files = []
+            if isinstance(files, dict):
+                files = files.get("files") or files.get("results") or []
+            if not isinstance(files, list) or not files:
+                files = metadata.get("files") or []
+            for item in files if isinstance(files, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                details = item.get("content_details")
+                details = details if isinstance(details, dict) else {}
+                raw_url = (
+                    details.get("download_url") or item.get("download_url")
+                    or item.get("url") or item.get("downloadUrl")
+                )
+                filename = (
+                    item.get("filename") or item.get("file_name") or item.get("name")
+                    or details.get("filename") or details.get("file_name") or ""
+                )
+                if isinstance(raw_url, str) and raw_url.startswith(("https://", "http://")):
+                    if raw_url not in result:
+                        result.append(raw_url)
+                    if filename:
+                        self._last_mendeley_file_names[raw_url] = str(filename)
+        return result
+
+    def _europe_pmc_pdf_urls(self, pmcid: str) -> list[str]:
+        clean = self._pmcid_from_text(pmcid)
+        if not clean:
+            return []
+        return [f"https://europepmc.org/articles/{clean}?pdf=render"]
 
     def _oa_urls(self, doi: str, paper: PaperRecord | None = None) -> list[str]:
+        """Collect direct and repository OA routes, including OpenAlex, Unpaywall and S2."""
         candidates: list[str] = []
         if paper is not None:
             candidates.extend(_as_urls(paper.open_access_pdf))
             candidates.extend(_as_urls(paper.urls))
-        if identify_publisher(doi) == "pnas":
-            candidates.append(f"https://www.pnas.org/doi/pdf/{doi}")
-        ssrn_match = re.fullmatch(r"10\.2139/ssrn\.(\d+)", normalize_doi(doi), re.I)
-        if ssrn_match:
-            candidates.append(
-                "https://papers.ssrn.com/sol3/Delivery.cfm"
-                f"?abstractid={ssrn_match.group(1)}"
+
+        try:
+            response = self._get(
+                self.session,
+                f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}",
             )
-        email = self.config.get("unpaywall_email") or os.getenv("UNPAYWALL_EMAIL") or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
+            if int(getattr(response, "status_code", 0) or 0) == 200:
+                data = response.json()
+                locations = data.get("locations") or []
+                best = data.get("best_oa_location") or {}
+                for location in [best] + locations:
+                    if not isinstance(location, dict):
+                        continue
+                    url = location.get("pdf_url")
+                    if isinstance(url, str) and url.startswith("http"):
+                        candidates.append(url)
+        except Exception:
+            pass
+
+        email = (
+            self.config.get("unpaywall_email") or os.getenv("UNPAYWALL_EMAIL")
+            or os.getenv("FIND_PROBLEM_CONTACT_EMAIL")
+        )
         if email:
             try:
-                response = self._get(self.session, f"https://api.unpaywall.org/v2/{quote(doi, safe='/')}",
-                                     params={"email": email})
-                if int(response.status_code) == 200:
-                    best = response.json().get("best_oa_location") or {}
-                    for location in [best] + (response.json().get("oa_locations") or []):
-                        for key in ("url_for_pdf", "url"):
+                response = self._get(
+                    self.session,
+                    f"https://api.unpaywall.org/v2/{quote(doi, safe='/')}",
+                    params={"email": email},
+                )
+                if int(getattr(response, "status_code", 0) or 0) == 200:
+                    data = response.json()
+                    best = data.get("best_oa_location") or {}
+                    locations = data.get("oa_locations") or []
+                    for location in [best] + locations:
+                        if not isinstance(location, dict):
+                            continue
+                        for key in ("url_for_pdf", "pdf_url", "url"):
                             value = location.get(key)
                             if isinstance(value, str) and value.startswith("http"):
                                 candidates.append(value)
             except Exception:
                 pass
-        pmcid = None
+
         try:
-            response = self.session.get(
-                "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
-                params={"query": f'DOI:"{doi}"', "format": "json", "resultType": "core", "pageSize": 5},
-                timeout=self.timeout,
+            s2_url = (
+                "https://api.semanticscholar.org/graph/v1/paper/"
+                f"{quote('DOI:' + doi, safe=':/')}"
             )
-            if int(response.status_code) == 200:
+            response = self._get(
+                self.session, s2_url, params={"fields": "title,openAccessPdf,externalIds"},
+            )
+            if int(getattr(response, "status_code", 0) or 0) == 200:
+                item = response.json()
+                open_pdf = item.get("openAccessPdf") or {}
+                if isinstance(open_pdf, dict):
+                    value = open_pdf.get("url")
+                    if isinstance(value, str) and value.startswith("http"):
+                        candidates.append(value)
+        except Exception:
+            pass
+
+        pmcid = self._pmcid_from_text(
+            " ".join(_as_urls(paper.urls) if paper is not None else [])
+        )
+        try:
+            response = self._get(
+                self.session,
+                "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                params={
+                    "query": f'DOI:"{doi}"', "format": "json",
+                    "resultType": "core", "pageSize": 5,
+                },
+            )
+            if int(getattr(response, "status_code", 0) or 0) == 200:
                 items = (response.json().get("resultList") or {}).get("result") or []
                 if items:
                     item = items[0]
-                    pmcid = item.get("pmcid")
+                    pmcid = item.get("pmcid") or pmcid
                     for full in ((item.get("fullTextUrlList") or {}).get("fullTextUrl") or []):
                         url = full.get("url")
                         if isinstance(url, str) and url.startswith("http"):
                             candidates.append(url)
         except Exception:
             pass
+
         if pmcid:
             clean_pmcid = str(pmcid).upper()
             candidates.extend([
                 f"https://pmc.ncbi.nlm.nih.gov/articles/{clean_pmcid}/pdf/",
                 f"https://www.ncbi.nlm.nih.gov/pmc/articles/{clean_pmcid}/pdf/",
+                *self._europe_pmc_pdf_urls(clean_pmcid),
             ])
             self._save_pmc_xml(clean_pmcid)
+            self._remember_mendeley_dataset_refs(getattr(self, "_pending_pmc_xml", b""))
             self._pmc_oa_package_urls(clean_pmcid, candidates)
         if getattr(self, "_pending_pmc_xml", None) is None:
             self._fetch_ncbi_pmc_xml_by_doi(doi)
-        # OpenAlex is a second independent OA metadata resolver.
-        try:
-            response = self.session.get(
-                f"https://api.openalex.org/works/https://doi.org/{quote(doi, safe='/')}",
-                timeout=self.timeout,
-            )
-            if int(response.status_code) == 200:
-                data = response.json()
-                locations = data.get("locations") or []
-                best = data.get("best_oa_location") or {}
-                for location in [best] + locations:
-                    url = location.get("pdf_url")
-                    if isinstance(url, str) and url.startswith("http"):
-                        candidates.append(url)
-        except Exception:
-            pass
-        unique: list[str] = []
-        for url in candidates:
-            if url not in unique:
-                unique.append(url)
-        return unique
+            self._remember_mendeley_dataset_refs(getattr(self, "_pending_pmc_xml", b""))
+
+        return list(dict.fromkeys(
+            url for url in candidates if url.startswith(("http://", "https://"))
+        ))
 
     def _save_pmc_xml(self, pmcid: str) -> bool:
         try:
-            response = self.session.get(
+            response = self._get(
+                self.session,
                 f"https://www.ebi.ac.uk/europepmc/webservices/rest/{quote(pmcid)}/fullTextXML",
-                timeout=self.timeout,
             )
             body = _response_content(response)
             if int(response.status_code) == 200 and is_valid_pmc_xml(body):
@@ -782,20 +1114,20 @@ class LiteratureFetcher:
     def _fetch_ncbi_pmc_xml_by_doi(self, doi: str) -> bool:
         """Resolve a DOI through NCBI PMC E-utilities and fetch its JATS full text."""
         try:
-            search = self.session.get(
+            search = self._get(
+                self.session,
                 "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
                 params={"db": "pmc", "term": f'"{doi}"[AID]', "retmode": "json"},
-                timeout=self.timeout,
             )
             if int(search.status_code) != 200:
                 return False
             ids = (search.json().get("esearchresult") or {}).get("idlist") or []
             if not ids:
                 return False
-            fetched = self.session.get(
+            fetched = self._get(
+                self.session,
                 "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
                 params={"db": "pmc", "id": str(ids[0]), "retmode": "xml"},
-                timeout=self.timeout,
             )
             body = _response_content(fetched)
             if int(fetched.status_code) == 200 and is_valid_pmc_xml(body):
@@ -805,26 +1137,57 @@ class LiteratureFetcher:
             return False
         return False
 
-    def _pmc_oa_package_urls(self, pmcid: str, candidates: list[str]) -> None:
-        """Resolve the PMC Open Access service package without treating XML/tar as a PDF."""
+    def _pmc_oa_package_urls(self, pmcid: str, candidates: list[str]) -> list[str]:
+        """Resolve PMC OA Service PDF/tgz links; never treat challenge HTML as a PDF."""
+        added: list[str] = []
         try:
-            response = self.session.get(
+            response = self._get(
+                self.session,
                 "https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi",
-                params={"id": pmcid}, timeout=self.timeout,
+                params={"id": pmcid},
             )
-            if int(response.status_code) != 200:
-                return
-            xml = _response_html(response)
-            for url in re.findall(r"href=[\"']([^\"']+)[\"']", xml, re.I):
-                value = unescape(url)
-                if value.lower().endswith(".pdf"):
+            if int(getattr(response, "status_code", 0) or 0) != 200:
+                return added
+            body = _response_content(response)
+            links: list[tuple[str, str]] = []
+            try:
+                root = ET.fromstring(body)
+                for node in root.iter():
+                    if str(node.tag).rsplit("}", 1)[-1].casefold() != "link":
+                        continue
+                    attrs = {str(key).casefold(): str(value) for key, value in node.attrib.items()}
+                    href = attrs.get("href", "")
+                    fmt = attrs.get("format", "").casefold()
+                    if href and (
+                        fmt in {"pdf", "tgz"}
+                        or href.casefold().endswith((".pdf", ".tgz", ".tar.gz"))
+                    ):
+                        links.append((fmt, href))
+            except ET.ParseError:
+                raw = _response_html(response)
+                for tag in re.findall(r"<link\b[^>]*>", raw, re.I):
+                    href = re.search(r"""href\s*=\s*["']([^"']+)["']""", tag, re.I)
+                    fmt = re.search(r"""format\s*=\s*["']([^"']+)["']""", tag, re.I)
+                    if href:
+                        links.append(((fmt.group(1).casefold() if fmt else ""), href.group(1)))
+
+            for _fmt, raw_url in links:
+                value = unescape(raw_url.strip())
+                if value.startswith("ftp://ftp.ncbi.nlm.nih.gov/"):
+                    value = "https://ftp.ncbi.nlm.nih.gov/" + value[len("ftp://ftp.ncbi.nlm.nih.gov/"):]
+                elif value.startswith("ftp://"):
+                    value = "https://" + value[len("ftp://"):]
+                if value.startswith(("http://", "https://")) and value not in candidates:
                     candidates.append(value)
+                    added.append(value)
         except Exception:
-            return
+            return added
+        return added
 
     def _write_pending_xml(self, output_dir: Path, doi: str) -> None:
         body = getattr(self, "_pending_pmc_xml", None)
         if body and is_valid_pmc_xml(body):
+            self._remember_mendeley_dataset_refs(body)
             output_dir.mkdir(parents=True, exist_ok=True)
             target = output_dir / f"{_slug(doi)}.pmc.xml"
             target.write_bytes(body)
@@ -853,9 +1216,9 @@ class LiteratureFetcher:
 
         url = f"https://api.elsevier.com/content/article/doi/{quote(doi, safe='/')}"
         try:
-            response = self.session.get(
-                url, headers={"X-ELS-APIKey": api_key, "Accept": "text/xml"},
-                timeout=self.timeout, allow_redirects=True,
+            response = self._get(
+                self.session, url,
+                headers={"X-ELS-APIKey": api_key, "Accept": "text/xml"},
             )
             body = bytes(getattr(response, "content", b"") or b"")
             if int(getattr(response, "status_code", 0) or 0) != 200:
@@ -975,9 +1338,8 @@ class LiteratureFetcher:
             )
 
         try:
-            response = session.get(
-                api_url, headers={"Accept": "application/json"},
-                timeout=self.timeout, allow_redirects=True,
+            response = self._get(
+                session, api_url, headers={"Accept": "application/json"},
             )
             if int(getattr(response, "status_code", 0) or 0) != 200:
                 return None
@@ -1209,6 +1571,7 @@ class LiteratureFetcher:
                 if status != 200 or is_webvpn_login_response(response):
                     continue
                 if is_valid_article_html(html):
+                    self._remember_mendeley_dataset_refs(html)
                     self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
@@ -1295,6 +1658,7 @@ class LiteratureFetcher:
                     continue
                 self._last_webvpn_si_urls.extend(_extract_si_links(html, effective_url))
                 if is_valid_article_html(html):
+                    self._remember_mendeley_dataset_refs(html)
                     self._last_webvpn_si_urls = list(dict.fromkeys(self._last_webvpn_si_urls))
                     return html, "OK", candidates
                 if identify_publisher(doi) == "elsevier":
@@ -1489,6 +1853,8 @@ class LiteratureFetcher:
         self._webvpn_authenticated = None
         self._last_resolved_elsevier_pii = None
         self._elsevier_pii_lookup_doi = None
+        self._last_mendeley_dataset_refs = []
+        self._last_mendeley_file_names = {}
 
         cached = None if html_only else self._cached_result(
             clean_doi, target_dir, require_pdf=require_pdf, html_only=html_only,
@@ -1522,23 +1888,75 @@ class LiteratureFetcher:
         if not html_only:
             self._write_pending_xml(storage_dir, clean_doi)
         if self.last_xml_path and not require_pdf and not html_only:
+            si_paths, si_attempted = self._download_si_files(
+                clean_doi, [], storage_dir, get_quota_ledger, include_vpn=False,
+            ) if include_si else ([], False)
+            si_status = (
+                SIFetchStatus.OK if si_paths else
+                SIFetchStatus.ACCESS_FAILED if si_attempted else SIFetchStatus.NOT_FOUND
+            )
             return FetchResult(
                 doi=clean_doi, main_status=MainFetchStatus.OK,
-                si_status=SIFetchStatus.NOT_FOUND, main_xml_path=self.last_xml_path,
-                method_used="Tier1_PMC_XML",
+                si_status=si_status, si_paths=si_paths,
+                main_xml_path=self.last_xml_path, method_used="Tier1_PMC_XML",
             )
 
         main_bytes: bytes | None = None
         method = ""
         tried_urls: list[str] = []
-        for url in ([] if html_only else oa_candidates):
+        oa_index = 0
+        seen_oa_urls: set[str] = set()
+        while not html_only and oa_index < len(oa_candidates):
+            url = oa_candidates[oa_index]
+            oa_index += 1
+            if url in seen_oa_urls:
+                continue
+            seen_oa_urls.add(url)
             tried_urls.append(url)
             try:
                 response = self._get(self.session, url)
+                status_code = int(getattr(response, "status_code", 0) or 0)
                 body = _response_content(response)
-                if int(response.status_code) == 200 and is_valid_pdf(body, self.min_pdf_bytes):
+                if status_code == 200 and is_valid_pdf(body, self.min_pdf_bytes):
                     main_bytes, method = body, "Tier1_OA"
                     break
+                if status_code == 200:
+                    archive_pdf = self._extract_pdf_from_pmc_archive(body)
+                    if archive_pdf is not None:
+                        main_bytes, method = archive_pdf, "Tier1_PMC_OA_Archive"
+                        break
+
+                if status_code == 403 or (
+                    status_code == 200 and _is_cloudflare_challenge_html(_response_html(response))
+                ):
+                    curl_session = self._curl_cffi_session()
+                    if curl_session is not None:
+                        curl_response = self._get(
+                            curl_session, url, headers=self._browser_headers(url),
+                        )
+                        curl_body = _response_content(curl_response)
+                        if (
+                            int(getattr(curl_response, "status_code", 0) or 0) == 200
+                            and is_valid_pdf(curl_body, self.min_pdf_bytes)
+                        ):
+                            main_bytes, method = curl_body, "Tier1_OA_curl_cffi"
+                            break
+
+                # PMC /pdf/ can return a small HTML/JS challenge with HTTP 200.
+                pmcid = self._pmcid_from_text(url)
+                if pmcid and (
+                    status_code in (401, 403, 429)
+                    or not is_valid_pdf(body, self.min_pdf_bytes)
+                ):
+                    dynamic_candidates: list[str] = []
+                    self._pmc_oa_package_urls(pmcid, dynamic_candidates)
+                    dynamic_candidates.extend(self._europe_pmc_pdf_urls(pmcid))
+                    new_candidates = [
+                        candidate for candidate in dynamic_candidates
+                        if candidate not in seen_oa_urls and candidate not in oa_candidates
+                    ]
+                    if new_candidates:
+                        oa_candidates[oa_index:oa_index] = new_candidates
             except Exception:
                 continue
 
@@ -1559,6 +1977,7 @@ class LiteratureFetcher:
                 article_html, public_state, public_candidates = None, "ACCESS_FAILED", []
             vpn_state = public_state
             if article_html is not None and is_valid_article_html(article_html):
+                self._remember_mendeley_dataset_refs(article_html)
                 html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
                 html_path.write_text(article_html, encoding="utf-8")
                 si_candidates = _as_urls(paper.si_urls) if paper is not None else []
@@ -1607,6 +2026,7 @@ class LiteratureFetcher:
                 if headless_reason:
                     self._last_html_failure_reason = headless_reason
                 if rendered_html and is_valid_article_html(rendered_html):
+                    self._remember_mendeley_dataset_refs(rendered_html)
                     article_html = rendered_html
                     html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
                     html_path.write_text(article_html, encoding="utf-8")
@@ -1618,6 +2038,7 @@ class LiteratureFetcher:
 
             # Legacy flags remain parseable, but never attach to a visible browser.
             if article_html is not None and is_valid_article_html(article_html):
+                self._remember_mendeley_dataset_refs(article_html)
                 if html_path is None:
                     html_path = storage_dir / f"{_slug(clean_doi)}.article.html"
                     html_path.write_text(article_html, encoding="utf-8")
