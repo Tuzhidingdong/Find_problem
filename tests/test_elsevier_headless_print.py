@@ -40,6 +40,10 @@ class FakeContext:
     def __init__(self, output: bytes) -> None:
         self.injected_cookies: list[dict[str, Any]] = []
         self.page = FakePage(output)
+        self.init_scripts: list[str] = []
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
 
     def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
         self.injected_cookies.extend(cookies)
